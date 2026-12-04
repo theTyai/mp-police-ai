@@ -35,7 +35,7 @@ for mod, pkg in [("fastapi", "fastapi"), ("uvicorn", "uvicorn"), ("psycopg", "ps
         importlib.import_module(mod)
         check(pkg, True)
     except ImportError:
-        check(pkg, False, "run 1_install.bat")
+        check(pkg, False, "run scripts\\1_install.bat")
 
 print("\nTesseract OCR")
 exe = config.TESSERACT_CMD if Path(config.TESSERACT_CMD).exists() else shutil.which("tesseract")
@@ -48,7 +48,7 @@ if exe:
         print(f"  using project language data: {config.TESSDATA_DIR}")
     check("English language data (eng)", "eng" in langs, "reinstall Tesseract")
     warn("Hindi language data (hin) - needed only for OCR of scanned Hindi pages", "hin" in langs,
-         "run 1c_install_hindi_ocr.bat (no admin needed)")
+         "run scripts\\1c_install_hindi_ocr.bat (no admin needed)")
 
 print("\nOllama")
 from common import llm as ollama_client  # noqa: E402
@@ -64,7 +64,7 @@ if config.DB_URL_NOTE:
 pw = config.PG_SUPERUSER_PASSWORD or ""
 if not pw or pw.startswith(("change-me", "<")):
     check("database password set in .env", False,
-          "run 1b_configure_env.bat and paste your Neon connection string")
+          "run scripts\\1b_configure_env.bat and paste your Neon connection string")
 else:
   try:
       import psycopg
@@ -84,7 +84,7 @@ else:
           roles = {r[0] for r in c.execute("SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)",
                                             ([config.PG_OWNER_USER, config.PG_APP_USER],)).fetchall()}
       if not roles:
-          warn("prototype database roles created", False, "not yet - run 2_setup_database.bat next")
+          warn("prototype database roles created", False, "not yet - run scripts\\2_setup_database.bat next")
       for role, rpw in ((config.PG_OWNER_USER, config.PG_OWNER_PASSWORD), (config.PG_APP_USER, config.PG_APP_PASSWORD)):
           if role not in roles:
               continue
@@ -93,15 +93,15 @@ else:
                   rc.execute("SELECT 1")
               check(f"role {role} can log in with the password in .env", True)
           except Exception as rexc:
-              hint = ("password in .env does not match the database: run 2_setup_database.bat (then 3 and 4)"
+              hint = ("password in .env does not match the database: run scripts\\2_setup_database.bat (then 3 and 4)"
                       if "password authentication failed" in str(rexc) else str(rexc).splitlines()[0][:150])
               check(f"role {role} can log in with the password in .env", False, hint)
   except Exception as exc:
       first = str(exc).strip().splitlines()[0][:200]
       if "password authentication failed" in str(exc):
-          hint = "wrong password: run 1b_configure_env.bat and paste the CURRENT connection string from Neon"
+          hint = "wrong password: run scripts\\1b_configure_env.bat and paste the CURRENT connection string from Neon"
       elif config.DB_MODE == "neon":
-          hint = "check the connection string (1b_configure_env.bat) and your internet connection"
+          hint = "check the connection string (scripts\\1b_configure_env.bat) and your internet connection"
       else:
           hint = "check PG_SUPERUSER_PASSWORD and that the PostgreSQL service runs"
       check("database connection", False, f"{first} -> {hint}")
@@ -109,10 +109,10 @@ else:
 print(f"\nOriginal file storage ({config.STORAGE_MODE}): {config.STORAGE_LOCATION}")
 if config.DB_MODE == "neon" and config.STORAGE_MODE == "local":
     warn("Neon Object Storage configured", False,
-         "originals are kept on this laptop; run 1b_configure_env.bat to add the Neon storage credential")
+         "originals are kept on this laptop; run scripts\\1b_configure_env.bat to add the Neon storage credential")
 for key, default in (("PG_OWNER_PASSWORD", "Own3r#Prototype-Change"), ("PG_APP_PASSWORD", "Run7ime#Prototype-Change")):
     if getattr(config, key) == default and not (key == "PG_OWNER_PASSWORD" and config.OWNER_IS_ADMIN):
-        warn(f"{key} changed from the example value", False, "run 1b_configure_env.bat (generates strong passwords)")
+        warn(f"{key} changed from the example value", False, "run scripts\\1b_configure_env.bat (generates strong passwords)")
 try:
     from common import storage
     if config.STORAGE_MODE == "s3":

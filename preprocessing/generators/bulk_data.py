@@ -426,7 +426,7 @@ def main():
         key = f"{m['department_id']} {m['visibility']}"
         vis[key] = vis.get(key, 0) + 1
     print("Access split: " + ", ".join(f"{k}: {v}" for k, v in sorted(vis.items())))
-    print(f"Manifest: {OUT / 'manifest.csv'}\nNext: 4b_ingest_bulk.bat")
+    print(f"Manifest: {OUT / 'manifest.csv'}\nNext: scripts\\4b_ingest_bulk.bat")
 
 
 if __name__ == "__main__":

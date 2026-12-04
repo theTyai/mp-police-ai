@@ -29,7 +29,7 @@ def _get_pool() -> ConnectionPool:
             _pool = ConnectionPool(
                 conninfo=config.dsn(config.PG_APP_USER, config.PG_APP_PASSWORD),
                 min_size=1,
-                max_size=8,
+                max_size=int(config.get("DB_POOL_MAX", "10")),  # concurrent requests sharing connections
                 kwargs={"row_factory": dict_row},
                 check=ConnectionPool.check_connection,  # Neon suspends idle computes: test before use
                 max_idle=240,

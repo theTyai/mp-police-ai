@@ -3,7 +3,7 @@
 Downloads hin.traineddata into the project's own tessdata\\ folder and copies the English data next to it.
 The app automatically uses this folder when it exists (no change to Program Files needed).
 
-Run:  1c_install_hindi_ocr.bat
+Run:  scripts\\1c_install_hindi_ocr.bat
 """
 import shutil
 import sys
@@ -38,7 +38,7 @@ def main() -> None:
                      f"{URL.format(lang=lang)} into {DEST}")
         tmp.replace(target)
         print(f"  saved {target} ({target.stat().st_size // 1024} KB)")
-    print(f"\nDone. Hindi OCR data is in {DEST}. Run 0_check_prereqs.bat again.")
+    print(f"\nDone. Hindi OCR data is in {DEST}. Run scripts\\0_check_prereqs.bat again.")
 
 
 if __name__ == "__main__":

@@ -154,7 +154,7 @@ def main() -> None:
                      "then run this script again.")
 
     with psycopg.connect(config.dsn(config.PG_OWNER_USER, config.PG_OWNER_PASSWORD)) as own:
-        for name in ("01_core.sql", "02_chat.sql", "03_records.sql"):
+        for name in ("01_core.sql", "02_chat.sql", "03_records.sql", "04_performance.sql"):
             own.execute(load_schema(name))
         with own.cursor() as cur:
             cur.executemany("INSERT INTO departments VALUES (%s, %s)", DEPARTMENTS)

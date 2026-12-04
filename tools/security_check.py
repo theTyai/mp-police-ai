@@ -54,7 +54,7 @@ def main():
     try:
         requests.get(f"{API}/api/health", timeout=5)
     except requests.ConnectionError:
-        sys.exit(f"API not reachable at {API}. Start it first (5_start_api.bat).")
+        sys.exit(f"API not reachable at {API}. Start it first (scripts\\5_start_api.bat).")
 
     # ---------------- authentication
     tokens = {u: login(u) for u in USERS}

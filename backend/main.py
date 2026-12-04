@@ -26,21 +26,25 @@ def startup_checks():
         with psycopg.connect(config.dsn(config.PG_APP_USER, config.PG_APP_PASSWORD)) as conn:
             conn.execute("SELECT 1")
             has_records = conn.execute("SELECT to_regclass('public.case_records') IS NOT NULL").fetchone()[0]
+            has_hnsw = conn.execute("SELECT to_regclass('public.chunks_embedding_hnsw') IS NOT NULL").fetchone()[0]
         print(f"[startup] database OK: {config.DB_LOCATION}")
         if not has_records:
-            print("[startup] WARNING: case_records table missing - run 2b_upgrade_database.bat")
+            print("[startup] WARNING: case_records table missing - run scripts\\2b_upgrade_database.bat")
+        if config.VECTOR_INDEX == "hnsw" and not has_hnsw:
+            print("[startup] WARNING: VECTOR_INDEX=hnsw but the index is missing - run "
+                  "python -m tools.optimize_db --vector-index, or set VECTOR_INDEX=exact")
     except Exception as exc:
         msg = str(exc)
         print("\n" + "=" * 78)
         if "password authentication failed" in msg:
             print(f"[startup] The database rejected the '{config.PG_APP_USER}' password from .env.")
-            print("          FIX: close this window, run 2_setup_database.bat (new install) or")
-            print("          1b_configure_env.bat + 2_setup_database.bat, then start again.")
+            print("          FIX: close this window, run scripts\\2_setup_database.bat (new install) or")
+            print("          scripts\\1b_configure_env.bat + scripts\\2_setup_database.bat, then start again.")
         elif "does not exist" in msg and "role" in msg:
-            print(f"[startup] Database role '{config.PG_APP_USER}' does not exist yet. FIX: run 2_setup_database.bat.")
+            print(f"[startup] Database role '{config.PG_APP_USER}' does not exist yet. FIX: run scripts\\2_setup_database.bat.")
         else:
             print(f"[startup] Cannot reach the database: {msg.splitlines()[0][:200]}")
-            print("          FIX: check your internet connection and run 0_check_prereqs.bat.")
+            print("          FIX: check your internet connection and run scripts\\0_check_prereqs.bat.")
         print("=" * 78 + "\n")
         raise SystemExit(1)
     print(f"[startup] loading {config.LLM_MODEL} in the background ...", flush=True)

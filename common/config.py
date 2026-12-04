@@ -104,7 +104,7 @@ LLM_MODEL = get("LLM_MODEL", "qwen3.5:4b")
 EMBED_MODEL = get("EMBED_MODEL", "bge-m3")
 EMBED_DIM = int(get("EMBED_DIM", "1024"))
 LLM_NUM_CTX = int(get("LLM_NUM_CTX", "4096"))      # 4K fits 6 evidence chunks and keeps the KV cache in 6 GB VRAM
-LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "500"))  # cap answer length so generation time is predictable
+LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "700"))  # cap answer length so generation time is predictable
 LLM_TIMEOUT = int(get("LLM_TIMEOUT", "240"))        # seconds before an answer is abandoned with a clear error
 LLM_KEEP_ALIVE = get("LLM_KEEP_ALIVE", "30m")       # keep the model loaded between questions
 LLM_TEMPERATURE = float(get("LLM_TEMPERATURE", "0.1"))
@@ -118,6 +118,15 @@ _local_tessdata = ROOT / "tessdata"
 TESSDATA_DIR = get("TESSDATA_DIR", str(_local_tessdata) if (_local_tessdata / "hin.traineddata").exists() else "")
 
 TOP_K = int(get("TOP_K", "6"))
+# "last 2 months" etc. count back from: "latest_record" (newest case date in scope; prototype default because the
+# synthetic data ends in 2025) or "today" (use this with live data).
+RELATIVE_DATES_FROM = get("RELATIVE_DATES_FROM", "latest_record").lower()
+if RELATIVE_DATES_FROM not in ("latest_record", "today"):
+    raise SystemExit("RELATIVE_DATES_FROM in .env must be 'latest_record' or 'today'")
+# Questions answered by the model at the same time. One GPU answers one question fastest; others wait their turn.
+LLM_MAX_CONCURRENT = max(1, int(get("LLM_MAX_CONCURRENT", "1")))
+# Vector search: "exact" (scan every chunk, best for < ~50k chunks) or "hnsw" (approximate index, see tools/optimize_db.py)
+VECTOR_INDEX = get("VECTOR_INDEX", "exact").lower()
 MIN_VECTOR_SIM = float(get("MIN_VECTOR_SIM", "0.45"))
 CHUNK_CHARS = int(get("CHUNK_CHARS", "1200"))
 CHUNK_OVERLAP = int(get("CHUNK_OVERLAP", "200"))

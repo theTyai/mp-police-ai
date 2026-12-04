@@ -1,7 +1,23 @@
+# --- secrets: never commit ---
 .env
+.env.*
+!.env.example
+
+# --- local environment ---
 .venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vscode/
+.idea/
+*.log
+
+# --- generated data, evidence and downloads (recreate with the scripts) ---
 data/
 evidence/
-__pycache__/
 tessdata/
-node_modules
+uploads/
+
+# --- not part of this project ---
+node_modules/

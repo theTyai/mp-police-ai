@@ -1,5 +1,6 @@
 """Prompt templates for document question answering (the 'qa' path)."""
 import re
+from datetime import date
 
 NOT_FOUND = {
     "en": "I could not find this in the documents you are permitted to access.",
@@ -39,7 +40,9 @@ Rules:
 Format:
 - Start with a direct answer in one or two sentences. No preamble such as "Based on the evidence".
 - Then give key details as short bullet points, or a markdown table when listing several cases or people.
-- Be concise. Bold the most important names or numbers.
+- Keep the whole answer under about 200 words. Bold the most important names or numbers.
+
+Today's date is {date.today():%d-%m-%Y}.
 
 Language: {LANG_RULE[lang]}"""
 

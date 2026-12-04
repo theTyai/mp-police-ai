@@ -6,6 +6,9 @@ Permission enforcement is the same as for documents: Row-Level Security + an exp
 import csv
 import io
 import time
+from datetime import date
+
+from common import config
 
 from common.db import user_conn
 
@@ -22,7 +25,7 @@ COLUMNS = ["fir_no", "case_date", "district", "police_station", "offence", "pers
 
 
 def vocab(user: CurrentUser) -> dict:
-    """District and offence names present in this user's scope (cached for 5 minutes)."""
+    """District and offence names present in this user's scope, plus the newest case date (cached 5 minutes)."""
     key = (user.user_id, tuple(user.departments))
     hit = _VOCAB.get(key)
     if hit and time.time() - hit[0] < VOCAB_TTL:
@@ -34,9 +37,26 @@ def vocab(user: CurrentUser) -> dict:
         offences = [r["o"] for r in conn.execute(
             "SELECT DISTINCT offence AS o FROM case_records r WHERE offence IS NOT NULL AND " + _SCOPE,
             {"depts": user.departments, "uid": user.user_id}).fetchall()]
-    data = {"districts": sorted(districts, key=len, reverse=True), "offences": sorted(offences, key=len, reverse=True)}
+        latest = conn.execute("SELECT max(case_date) AS d FROM case_records r WHERE case_date <= current_date AND "
+                              + _SCOPE, {"depts": user.departments, "uid": user.user_id}).fetchone()["d"]
+    data = {"districts": sorted(districts, key=len, reverse=True), "offences": sorted(offences, key=len, reverse=True),
+            "latest": latest}
     _VOCAB[key] = (time.time(), data)
     return data
+
+
+def anchor_date(user: CurrentUser) -> date:
+    """The date relative periods ("last 2 months") count back from.
+
+    RELATIVE_DATES_FROM=today          -> today's date (use this with live data)
+    RELATIVE_DATES_FROM=latest_record  -> the newest case date in the officer's scope (prototype default),
+                                          because the synthetic data ends in 2025; the answer says so.
+    """
+    today = date.today()
+    if config.RELATIVE_DATES_FROM == "today":
+        return today
+    latest = vocab(user).get("latest")
+    return min(latest, today) if latest else today
 
 
 def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
@@ -58,6 +78,12 @@ def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
     if f.month:
         sql.append("EXTRACT(MONTH FROM r.case_date) = %(month)s")
         p["month"] = f.month
+    if f.date_from:
+        sql.append("r.case_date >= %(date_from)s")
+        p["date_from"] = date.fromisoformat(f.date_from)
+    if f.date_to:
+        sql.append("r.case_date <= %(date_to)s")
+        p["date_to"] = date.fromisoformat(f.date_to)
     if f.fir:
         sql.append("r.fir_no = %(fir)s")
         p["fir"] = f.fir
@@ -67,28 +93,63 @@ def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
     return " AND ".join(sql), p
 
 
-def _breakdown(conn, column: str, where: str, p: dict, limit: int = 12) -> list[dict]:
-    expr = {"district": "coalesce(r.district, 'Not recorded')", "offence": "coalesce(r.offence, 'Not recorded')",
-            "status": "coalesce(r.status, 'Not recorded')", "year": "coalesce(EXTRACT(YEAR FROM r.case_date)::int::text, 'No date')",
-            "department": "r.department_id"}[column]
-    return conn.execute(f"SELECT {expr} AS label, count(*) AS cases FROM case_records r WHERE {where} "
-                        f"GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT {int(limit)}", p).fetchall()
+_DIMS = ("district", "offence", "status", "year")
+
+
+def _totals(conn, where: str, p: dict, limit: int = 12) -> tuple[int, dict]:
+    """Total and the breakdowns by district / offence / status / year in ONE query (GROUPING SETS),
+    so a records answer needs two round trips to the database instead of six."""
+    rows = conn.execute(
+        "SELECT GROUPING(district) AS g_d, GROUPING(offence) AS g_o, GROUPING(status) AS g_s, "
+        "GROUPING(year) AS g_y, district, offence, status, year, count(*) AS cases FROM ("
+        "  SELECT coalesce(r.district, 'Not recorded') AS district, coalesce(r.offence, 'Not recorded') AS offence,"
+        "         coalesce(r.status, 'Not recorded') AS status,"
+        "         coalesce(EXTRACT(YEAR FROM r.case_date)::int::text, 'No date') AS year"
+        f"  FROM case_records r WHERE {where}) x "
+        "GROUP BY GROUPING SETS ((district), (offence), (status), (year), ())", p).fetchall()
+    total, groups = 0, {d: [] for d in _DIMS}
+    for r in rows:
+        flags = (r["g_d"], r["g_o"], r["g_s"], r["g_y"])
+        if all(flags):
+            total = r["cases"]
+            continue
+        for dim, flag in zip(_DIMS, flags):
+            if not flag:
+                groups[dim].append({"label": r[dim], "cases": r["cases"]})
+    for dim in _DIMS:
+        groups[dim] = sorted(groups[dim], key=lambda g: (-g["cases"], g["label"]))[:limit]
+    return total, groups
+
+
+def without_time(f: Filters) -> Filters:
+    g = Filters.from_dict(f.to_dict())
+    g.year = g.month = g.date_from = g.date_to = g.period = g.anchored_on = None
+    return g
 
 
 def search(user: CurrentUser, f: Filters, limit: int = 25) -> dict:
-    """Total, breakdowns and the newest matching rows."""
+    """Total, breakdowns and the newest matching rows.
+    When nothing matches a time-limited question, also reports how many match without the time limit."""
     where, p = _where(user, f)
     with user_conn(user.user_id) as conn:
-        total = conn.execute(f"SELECT count(*) AS n FROM case_records r WHERE {where}", p).fetchone()["n"]
-        result = {"total": total, "filters": f.to_dict(), "rows": [], "breakdown": {}}
+        total, breakdown = _totals(conn, where, p)
+        result = {"total": total, "filters": f.to_dict(), "rows": [], "breakdown": {}, "relaxed": None}
         if not total:
+            if f.has_time() and (f.districts or f.offence_patterns or f.status_patterns):
+                w2, p2 = _where(user, without_time(f))
+                r2 = conn.execute("SELECT count(*) AS n, to_char(max(r.case_date), 'DD-MM-YYYY') AS latest "
+                                  f"FROM case_records r WHERE {w2}", p2).fetchone()
+                if r2["n"]:
+                    result["relaxed"] = {"without": "time", "total": r2["n"], "latest": r2["latest"]}
             return result
-        result["breakdown"] = {c: _breakdown(conn, c, where, p) for c in ("district", "offence", "status", "year")}
+        result["breakdown"] = breakdown
         result["rows"] = conn.execute(
             "SELECT r.fir_no, to_char(r.case_date, 'DD-MM-YYYY') AS case_date, r.district, r.police_station, "
-            "r.offence, r.person, r.status, r.vehicle, r.department_id, r.source, d.filename, r.row_ref, r.doc_id "
+            "r.offence, r.person, r.father, r.status, r.vehicle, r.amount, r.department_id, r.source, d.filename, "
+            "r.row_ref, r.doc_id "
             f"FROM case_records r LEFT JOIN documents d ON d.doc_id = r.doc_id WHERE {where} "
-            "ORDER BY r.case_date DESC NULLS LAST, r.record_id DESC LIMIT %(lim)s", {**p, "lim": limit}).fetchall()
+            "ORDER BY r.case_date DESC NULLS LAST, r.record_id DESC LIMIT %(lim)s",
+            {**p, "lim": max(1, min(int(limit), 100))}).fetchall()
     return result
 
 

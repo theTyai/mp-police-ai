@@ -16,17 +16,26 @@ from backend.security import CurrentUser
 from . import prompts, structured, validator
 
 
-def route(user: CurrentUser, question: str) -> dict:
-    """Language, intent and filters for a question, plus the exact records result for list/count questions."""
-    lang = query_router.detect_language(question)
-    filters = query_router.extract_filters(question, records.vocab(user))
-    intent = query_router.detect_intent(question, filters)
+def route(user: CurrentUser, question: str, history: list[dict] | None = None) -> dict:
+    """Language, intent and filters for a question (with follow-up context from the conversation), plus the
+    exact records result for list/count questions."""
+    understood = query_router.understand(question, history or [], records.vocab(user), records.anchor_date(user))
+    lang, intent, filters = understood["language"], understood["intent"], understood["filters"]
     result = None
     if intent in ("list", "count"):
-        result = records.search(user, filters)
-        if intent == "list" and not result["total"]:
-            intent, result = "qa", None      # nothing structured matched: try the documents instead
-    return {"language": lang, "intent": intent, "filters": filters, "records": result}
+        result = records.search(user, filters, limit=understood["limit"])
+        if intent == "list" and not result["total"] and not filters.record_filters():
+            intent, result = "qa", None      # nothing structured at all: try the documents instead
+        elif result["total"] == 0 and result.get("relaxed"):
+            # nothing in the requested period, but there are such cases at other times: show those instead,
+            # clearly labelled, and keep the original question's filters for the explanation
+            asked = filters
+            filters = records.without_time(filters)
+            filters.inherited = [g for g in asked.inherited if g != "time"]
+            result = records.search(user, filters, limit=understood["limit"])
+            result["relaxed_from"] = asked
+    return {"language": lang, "intent": intent, "filters": filters, "records": result,
+            "followup": understood["followup"]}
 
 
 def records_summary(plan: dict) -> dict | None:
@@ -36,11 +45,14 @@ def records_summary(plan: dict) -> dict | None:
         return None
     return {"total": r["total"], "filters": plan["filters"].to_dict(),
             "filters_text": structured.describe_filters(plan["filters"], "en").strip(" ()") or "all records in scope",
-            "breakdown": r["breakdown"], "shown": len(r["rows"])}
+            "breakdown": r["breakdown"], "shown": len(r["rows"]),
+            "relaxed_from": structured.describe_filters(r["relaxed_from"], "en").strip(" ()")
+            if r.get("relaxed_from") else None}
 
 
 def structured_answer(plan: dict) -> tuple[str, list[dict], list[str]]:
-    text = structured.build(plan["language"], plan["intent"], plan["records"], plan["filters"])
+    text = structured.build(plan["language"], plan["intent"], plan["records"], plan["filters"],
+                            asked=plan["records"].get("relaxed_from"))
     return validator.validate(text, [], plan["records"])
 
 
@@ -53,7 +65,7 @@ def ask(user: CurrentUser, question: str, k: int | None = None, history: list[di
     """Non-streaming answer (used by /api/ask and the security checks)."""
     history = history or []
     t0 = time.perf_counter()
-    plan = route(user, question)
+    plan = route(user, question, history)
     lang = plan["language"]
     if plan["records"] is not None:
         answer, citations, warnings = structured_answer(plan)
@@ -68,6 +80,7 @@ def ask(user: CurrentUser, question: str, k: int | None = None, history: list[di
                 "evidence": [], "records": None, "timing": {"search_seconds": round(t_search, 2)}, "llm": None}
     out = llm.chat_messages(qa_messages(question, history, hits, lang))
     answer, citations, warnings = validator.validate(out["text"], hits)
+    warnings += llm.output_warnings(out["stats"])
     return {"question": question, "language": lang, "intent": "qa", "answer": answer, "citations": citations,
             "warnings": warnings, "evidence": validator.evidence_list(hits), "records": None,
             "timing": {"search_seconds": round(t_search, 2), "total_seconds": round(time.perf_counter() - t0, 2)},

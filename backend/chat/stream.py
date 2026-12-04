@@ -34,8 +34,12 @@ def _load_conversation(user: CurrentUser, cid: str | None, message: str, regener
             title = message[:TITLE_LEN] + ("..." if len(message) > TITLE_LEN else "")
             cid = str(conn.execute("INSERT INTO conversations (user_id, title) VALUES (%s, %s) RETURNING conv_id",
                                    (user.user_id, title)).fetchone()["conv_id"])
-        history = conn.execute("SELECT msg_id, role, content FROM messages WHERE conv_id = %s "
-                               "ORDER BY msg_id DESC LIMIT 12", (cid,)).fetchall()[::-1]
+        rows = conn.execute("SELECT msg_id, role, content, stats FROM messages WHERE conv_id = %s "
+                            "ORDER BY msg_id DESC LIMIT 12", (cid,)).fetchall()[::-1]
+        # assistant messages remember the filters they used, so follow-up questions can build on them
+        history = [{"msg_id": r["msg_id"], "role": r["role"], "content": r["content"],
+                    "filters": (r["stats"] or {}).get("filters") if isinstance(r["stats"], dict) else None}
+                   for r in rows]
         user_msg_id = None
         if regenerate:
             if history and history[-1]["role"] == "assistant":
@@ -61,8 +65,8 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
         return
     cid, title, history, message, user_msg_id = loaded
 
-    # 1. route the question: list / count -> exact records; qa -> documents
-    plan = answer.route(user, message)
+    # 1. route the question (with the conversation for follow-ups): list / count -> exact records; qa -> documents
+    plan = answer.route(user, message, history)
     lang, intent = plan["language"], plan["intent"]
     yield sse("meta", {"conversation_id": cid, "title": title, "language": lang, "intent": intent,
                        "user_msg_id": user_msg_id})
@@ -90,8 +94,11 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                     if kind == "token":
                         text += value
                         yield sse("token", {"t": value})
+                    elif kind == "queued":
+                        yield sse("status", {"text": "Waiting for the model: another question is being answered"})
                     else:
                         llm_stats = value
+                warnings += llm.output_warnings(llm_stats)
         finished = True
     except llm.OllamaError as exc:
         yield sse("error", {"message": f"Local model error: {exc}"})
@@ -115,7 +122,8 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                     (cid, user.user_id, cleaned, lang, json.dumps(citations, ensure_ascii=False),
                      json.dumps(validator.evidence_list(hits), ensure_ascii=False),
                      json.dumps(warnings, ensure_ascii=False),
-                     json.dumps({"llm": llm_stats, "timing": timing, "intent": intent, "records": records_info},
+                     json.dumps({"llm": llm_stats, "timing": timing, "intent": intent, "records": records_info,
+                                 "filters": plan["filters"].to_dict(), "followup": plan["followup"]},
                                 ensure_ascii=False, default=str))).fetchone()["msg_id"]
         audit.log(user.user_id, user.username, "chat", {
             "conversation_id": cid, "question": message[:500], "language": lang, "intent": intent,

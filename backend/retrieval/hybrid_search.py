@@ -4,8 +4,13 @@ Permission enforcement happens twice, inside PostgreSQL:
   1. Row-Level Security on the chunks table (runtime role, identity set per transaction).
   2. An explicit scope clause built from the server-side session (defence in depth).
 Nothing from the request body can change either.
+
+Speed: the question is embedded (local bge-m3) while the exact and keyword searches run in the database.
+Vector search scans every chunk by default (exact, best below ~50k chunks). With VECTOR_INDEX=hnsw an
+approximate HNSW index is used instead (create it with: python -m tools.optimize_db --vector-index).
 """
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from common import config
 from common.db import user_conn, vec_literal
@@ -14,6 +19,7 @@ from common.llm import embed_one
 from backend.security import CurrentUser
 
 RRF_K = 60
+_EMBEDDER = ThreadPoolExecutor(max_workers=4, thread_name_prefix="embed")
 
 # identifiers worth matching exactly: FIR numbers, vehicle registrations, case/canary codes, long numbers
 _ID_PATTERNS = [
@@ -89,13 +95,21 @@ def keyword_search(conn, user: CurrentUser, query: str, limit: int) -> list[dict
     ).fetchall()
 
 
-def vector_search(conn, user: CurrentUser, query: str, limit: int) -> list[dict]:
-    qvec = vec_literal(embed_one(query))
+def vector_search(conn, user: CurrentUser, qvec: list[float], limit: int) -> list[dict]:
+    v = vec_literal(qvec)
+    if config.VECTOR_INDEX == "hnsw":
+        # approximate nearest neighbours on the half-precision HNSW index; iterative scanning keeps going
+        # through the index until enough rows survive the permission filter (pgvector >= 0.8)
+        conn.execute("SELECT set_config('hnsw.ef_search', '100', true), "
+                     "set_config('hnsw.iterative_scan', 'relaxed_order', true)")
+        dist = f"(c.embedding::halfvec({config.EMBED_DIM})) <=> %(v)s::halfvec({config.EMBED_DIM})"
+    else:
+        dist = "c.embedding <=> %(v)s::vector"
     rows = conn.execute(
-        _SELECT.replace("SELECT ", "SELECT 1 - (c.embedding <=> %(v)s::vector) AS similarity, ", 1)
+        _SELECT.replace("SELECT ", f"SELECT 1 - ({dist}) AS similarity, ", 1)
         + "WHERE " + _SCOPE_SQL + " AND c.embedding IS NOT NULL "
-        "ORDER BY c.embedding <=> %(v)s::vector LIMIT %(lim)s",
-        _params(user, v=qvec, lim=limit),
+        f"ORDER BY {dist} LIMIT %(lim)s",
+        _params(user, v=v, lim=limit),
     ).fetchall()
     return [r for r in rows if r["similarity"] >= config.MIN_VECTOR_SIM]
 
@@ -115,13 +129,14 @@ def _rrf(result_lists: list[tuple[str, list[dict], float]]) -> list[dict]:
 def search(user: CurrentUser, query: str, mode: str = "hybrid", k: int | None = None) -> list[dict]:
     k = k or config.TOP_K
     pool = max(20, k * 3)
+    qvec = _EMBEDDER.submit(embed_one, query) if mode in ("hybrid", "vector") else None   # runs in parallel
     with user_conn(user.user_id) as conn:
         lists = []
         if mode in ("hybrid", "keyword"):
             lists.append(("exact", exact_search(conn, user, query, pool), 2.0))
             lists.append(("keyword", keyword_search(conn, user, query, pool), 1.0))
-        if mode in ("hybrid", "vector"):
-            lists.append(("vector", vector_search(conn, user, query, pool), 1.0))
+        if qvec is not None:
+            lists.append(("vector", vector_search(conn, user, qvec.result(), pool), 1.0))
     results = _rrf(lists)[:k]
     for r in results:
         r["score"] = round(r["score"], 4)

@@ -289,7 +289,7 @@
     const s = [];
     if (d.includes("D01")) s.push(["FIR 145/2025 mein aaropi kaun hai aur kya recover hua?", "Hinglish"],
       ["एफआईआर 233/2025 में कौन सा वाहन चोरी हुआ?", "हिंदी"]);
-    if (d.includes("D02")) s.push(["What changed in the complaint tracking system vendor update?", "English"],
+    if (d.includes("D02")) s.push(["Ujjain ke fake KYC call ki details bhejo jo pichhle 2 mahine mein aaye", "Hinglish, period filter"],
       ["UPI fraud ke kitne cases hain aur kis district mein sabse zyada?", "Hinglish, exact counts"]);
     if (d.includes("D03")) s.push(["Show stolen car reports from July 2025", "English, finds 'taken from parking'"],
       ["Katni Road par kitne accidents hue?", "Hinglish"]);
@@ -400,7 +400,7 @@
     const st = m.stats || {}, llm = m.llm || st.llm, timing = m.timing || st.timing;
     const bits = [];
     if (m.language) bits.push({ en: "English", hi: "Hindi", hinglish: "Hinglish" }[m.language] || m.language);
-    if (m.records) bits.push("exact SQL count");
+    if (m.records) bits.push("exact database search");
     if (timing && timing.total_seconds) bits.push(`${timing.total_seconds} s`);
     if (llm && llm.tokens_per_second) bits.push(`${llm.tokens_per_second} tokens/s`);
     if (bits.length) bar.appendChild(el("span", "meta", esc(bits.join(", "))));
@@ -503,6 +503,8 @@
       const n = a.evidence.length;
       a.status = a.records ? `Counted ${a.records.total.toLocaleString()} matching case records`
         : n ? `Found ${n} relevant source${n === 1 ? "" : "s"}. Writing the answer` : "No matching documents found";
+    } else if (ev === "status") {
+      a.status = d.text || a.status;
     } else if (ev === "token") {
       a.content += d.t;
     } else if (ev === "done") {

@@ -31,7 +31,8 @@ def health():
         db_ok = False
     return {"database": db_ok, "db_mode": config.DB_MODE, "db_location": config.DB_LOCATION,
             "storage_mode": config.STORAGE_MODE, "storage_location": config.STORAGE_LOCATION,
-            "ollama": llm.health(), "llm_model": config.LLM_MODEL, "embed_model": config.EMBED_MODEL}
+            "ollama": llm.health(), "llm_model": config.LLM_MODEL, "embed_model": config.EMBED_MODEL,
+            "llm": llm.status(), "vector_index": config.VECTOR_INDEX}
 
 
 @router.post("/auth/login")

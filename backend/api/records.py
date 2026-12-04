@@ -28,6 +28,7 @@ def query(body: QueryIn, user: CurrentUser = Depends(current_user)):
     require_content_reader(user)
     plan = answer.route(user, body.question)
     result = plan["records"] or records.search(user, plan["filters"])
+    result.setdefault("relaxed", None)
     audit.log(user.user_id, user.username, "records_query", {"question": body.question, "total": result["total"]})
     return {"intent": plan["intent"], "language": plan["language"], "filters": plan["filters"].to_dict(),
             "total": result["total"], "breakdown": result["breakdown"], "rows": result["rows"]}

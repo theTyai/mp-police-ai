@@ -1,7 +1,7 @@
 """Interactive .env setup: asks for the Neon connection string and storage credential, generates strong
 passwords for the two app roles, writes .env and tests both connections.
 
-Run:  1b_configure_env.bat   (or: .venv\\Scripts\\python -m tools.configure_env)
+Run:  scripts\\1b_configure_env.bat   (or: .venv\\Scripts\\python -m tools.configure_env)
 Secrets are typed/pasted into hidden prompts and written only to .env on this computer.
 """
 import getpass
@@ -14,77 +14,10 @@ from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 ENV = ROOT / ".env"
-TEMPLATE = r"""# Prototype settings, written by 1b_configure_env.bat. KEEP THIS FILE PRIVATE (credentials).
-#
-# HOSTING STATEMENT
-#   For this prototype the PostgreSQL + pgvector database and the original-file storage are
-#   cloud-hosted on Neon.
-#   Production runs fully on-premises. Only synthetic data is used in the prototype.
-#   The AI model, embeddings, OCR, backend and UI all run on this laptop.
-
-# --- Database mode: neon (cloud, prototype only) | local (PostgreSQL on this machine) ---
-DB_MODE=neon
-
-# --- Neon database ---
-# Paste the connection string from Neon console > Connect, exactly as shown (quotes are fine).
-# The "-pooler" host is converted to the direct host automatically.
-DATABASE_URL='postgresql://neondb_owner:<password>@ep-weathered-grass-bi7e09ru-pooler.c-5.ap-southeast-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require'
-# (Instead of DATABASE_URL you can set PG_HOST, PG_PORT, PG_DATABASE, PG_SSLMODE,
-#  PG_CHANNEL_BINDING, PG_SUPERUSER and PG_SUPERUSER_PASSWORD separately.)
-
-# --- Neon Object Storage for original files (S3-compatible) ---
-# Neon console > Storage: generate a credential and paste the key ID and secret below.
-AWS_ENDPOINT_URL_S3="https://br-broad-boat-bid8szy4.storage.c-5.ap-southeast-1.aws.neon.tech"
-AWS_ACCESS_KEY_ID="<nak_live_...>"
-AWS_SECRET_ACCESS_KEY="<nsk_live_...>"
-AWS_REGION="ap-southeast-1"
-S3_BUCKET=mp-police-originals
-# STORAGE_MODE=s3 when AWS_ENDPOINT_URL_S3 is set, otherwise local. Force with STORAGE_MODE=local.
-
-# Two roles created by setup_db.py. Neon needs strong passwords: 12+ characters with
-# lowercase, uppercase, a number and a symbol, no character repeated 3 times. CHANGE THESE.
-# Owner role: creates tables, used by ingestion (table owner, so not filtered by RLS)
-PG_OWNER_USER=mp_owner
-PG_OWNER_PASSWORD=Own3r#Prototype-Change
-# Runtime role: used by the API. Not the table owner, no BYPASSRLS -> RLS always applies
-PG_APP_USER=mp_app
-PG_APP_PASSWORD=Run7ime#Prototype-Change
-
-# --- For DB_MODE=local instead: remove DATABASE_URL and the AWS_* lines, then set: ---
-# DB_MODE=local
-# STORAGE_MODE=local
-# PG_HOST=127.0.0.1
-# PG_DATABASE=mp_ai
-# PG_SSLMODE=prefer
-# PG_CHANNEL_BINDING=
-# PG_SUPERUSER=postgres
-# PG_SUPERUSER_PASSWORD=<postgres password>
-
-# --- Ollama (local, on this laptop) ---
-OLLAMA_URL=http://127.0.0.1:11434
-LLM_MODEL=qwen3.5:4b
-EMBED_MODEL=bge-m3
-EMBED_DIM=1024
-LLM_NUM_CTX=8192
-LLM_TEMPERATURE=0.1
-
-# --- OCR (local) ---
-TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe
-OCR_LANGS=eng+hin
-
-# --- Retrieval ---
-TOP_K=6
-MIN_VECTOR_SIM=0.45
-CHUNK_CHARS=1200
-CHUNK_OVERLAP=200
-
-# --- App (local) ---
-API_HOST=127.0.0.1
-API_PORT=8000
-API_URL=http://127.0.0.1:8000
-DEMO_PASSWORD=Demo@2026
-SESSION_HOURS=8
-"""
+# The template is .env.example (placeholders only, safe to publish); the result is .env (private).
+TEMPLATE = (ROOT / ".env.example").read_text(encoding="utf-8").replace(
+    "# Example settings. The app reads ONLY the file named .env (never this one).",
+    "# Prototype settings, written by scripts\\1b_configure_env.bat. KEEP THIS FILE PRIVATE (credentials).", 1)
 DEFAULT_ROLE_PASSWORDS = {"Own3r#Prototype-Change", "Run7ime#Prototype-Change", ""}
 KEY_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$")
 
@@ -224,8 +157,8 @@ def main() -> None:
         except Exception as exc:
             ok = False
             print(f"  [FAILED] storage: {str(exc).splitlines()[0]}")
-    print("\nDone. Next: 0_check_prereqs.bat, then 2_setup_database.bat." if ok
-          else "\nFix the FAILED item(s) and run 1b_configure_env.bat again.")
+    print("\nDone. Next: scripts\\0_check_prereqs.bat, then scripts\\2_setup_database.bat." if ok
+          else "\nFix the FAILED item(s) and run scripts\\1b_configure_env.bat again.")
 
 
 if __name__ == "__main__":

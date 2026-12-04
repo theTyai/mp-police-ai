@@ -1,9 +1,19 @@
-# MP Police Private AI — Minimal Prototype
+# MP Police Sahayak — Private AI Prototype
 
-A single-laptop proof that the proposed architecture works:
-**documents → extraction/OCR → chunks → BGE-M3 vectors in PostgreSQL/pgvector → hybrid search →
-local Qwen answers with citations**, with **department isolation and principal-private records enforced
-inside the database** (Row-Level Security), never by the prompt.
+A single-laptop proof that the proposed MP Police Private AI platform works. Officers ask questions in
+**English, हिंदी or Hinglish** and get answers from documents and case records they are **allowed** to see,
+with sources they can check:
+
+- **Exact lists and counts** ("Ujjain ke fake KYC call ki details bhejo jo pichhle 2 mahine mein aaye",
+  "Katni mein kitne vehicle missing cases?") come straight from the database, so every number is exact
+  and the full list can be downloaded as CSV.
+- **Questions about specific cases or documents** ("FIR 145/2025 mein aaropi kaun hai?") are answered by a
+  local AI model (Qwen) from the best-matching passages, with numbered citations.
+- **Permissions are enforced inside the database** (PostgreSQL Row-Level Security), never by the AI prompt.
+
+> New to AI, RAG or this codebase? Read **[docs/PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md)**: it explains every
+> idea from scratch (LLMs, embeddings, vector search, RAG, Row-Level Security), how each part of this code works,
+> why each decision was made, and a dated work log. It is updated as the project grows.
 
 ## Hosting statement (say this in the demo)
 
@@ -16,208 +26,215 @@ inside the database** (Row-Level Security), never by the prompt.
 | Component | Prototype location | Production plan |
 |---|---|---|
 | PostgreSQL + pgvector (records, text, vectors, RLS) | **Neon cloud** (TLS-encrypted) | On-premises DATA server |
-| Qwen LLM + BGE-M3 embeddings (Ollama) | Laptop, 127.0.0.1 | On-premises AI server |
-| OCR, extraction, backend API, UI | Laptop, 127.0.0.1 | On-premises APP server |
-| Original files (PDF, DOCX, images...) | **Neon Object Storage**, private bucket `mp-police-originals` | On-premises protected storage (NAS/SAN) |
+| Qwen LLM + BGE-M3 embeddings (Ollama) | Laptop, 127.0.0.1 | On-premises AI server (GPU) |
+| OCR, extraction, backend API, web interface | Laptop, 127.0.0.1 | On-premises APP server |
+| Original files (PDF, DOCX, images...) | **Neon Object Storage**, private bucket | On-premises protected storage (NAS/SAN) |
 
 This prototype is **not** production-ready and makes no claim about 20 TB scale, server capacity,
-offline/air-gapped operation or security accreditation. **Never load real MP Police records into Neon.**
+air-gapped operation or security accreditation. **Never load real MP Police records into Neon.**
 
-## What it demonstrates
+---
 
-| Capability | How |
-|---|---|
-| Ingestion of PDF, scanned PDF, DOCX, PPTX, XLSX, CSV, TXT, PNG/JPG | `preprocessing/pipeline.py` (PyMuPDF, python-docx, python-pptx, pandas, Tesseract OCR eng+hin) |
-| Database + register records | `case_records`: approved database rows and every Excel/CSV register row, for exact lists and counts |
-| Indexing | PostgreSQL full-text (`tsvector`) + pgvector embeddings (bge-m3, 1024 dims) |
-| Keyword / exact search | FIR numbers, vehicle numbers, Hindi words |
-| Semantic search | "stolen car" finds a report that only says "taken from the parking lot" |
-| RAG with citations | Qwen answers only from permitted evidence; citations checked in code |
-| Department isolation | RLS + explicit scope filter; the runtime DB role cannot bypass RLS |
-| Principal private records | owner-only visibility, hidden even from cross-department search |
-| Admin separation | `admin` manages the platform but gets 403 on all content |
-| Prompt injection | hidden white-text instruction in a PDF cannot widen access |
-| Reports | DOCX export with report ID, requester, scope, database hosting, classification, sources |
-| Audit | every login, search, answer, file download and export logged |
-| Network check | `9_offline_check.bat` shows the only outside traffic is to the Neon database and storage |
-| Resources | `8_monitor_resources.bat` logs RAM, CPU, VRAM, per-process memory to CSV |
+## How it works
 
-## Folder layout
+### System overview
+
+```mermaid
+flowchart LR
+    subgraph Laptop["Laptop (everything runs locally)"]
+        UI["Web interface<br/>frontend/"]
+        API["Backend API<br/>backend/ (FastAPI)"]
+        PRE["Preprocessing<br/>preprocessing/"]
+        OLL["Ollama<br/>Qwen 3.5 4B + BGE-M3"]
+        OCR["Tesseract OCR<br/>English + Hindi"]
+    end
+    subgraph Neon["Neon cloud (prototype only)"]
+        DB[("PostgreSQL + pgvector<br/>documents, chunks, vectors,<br/>case records, chats, audit<br/>Row-Level Security")]
+        S3[("Object storage<br/>original files")]
+    end
+    Officer(("Officer")) --> UI
+    UI -- "loopback only<br/>127.0.0.1:8000" --> API
+    API -- "runtime role mp_app<br/>(RLS always on)" --> DB
+    API --> OLL
+    API -- "permission-checked<br/>downloads" --> S3
+    PRE --> OCR
+    PRE --> OLL
+    PRE -- "owner role mp_owner" --> DB
+    PRE --> S3
+```
+
+### How data gets in (preprocessing)
+
+```mermaid
+flowchart TD
+    F["Files + manifest.csv<br/>(department, visibility, owner)"] --> V{"Validate<br/>type, magic bytes,<br/>size, duplicate"}
+    V -- rejected --> R["Report in evidence/"]
+    V -- ok --> ST["Store original<br/>(Neon storage / local)"]
+    ST --> X["Extract text<br/>PDF, DOCX, PPTX, XLSX, CSV, TXT"]
+    ST --> O["OCR scans and photos<br/>(Tesseract eng+hin)"]
+    X --> C["Split into chunks<br/>~1200 chars, keep page/row"]
+    O --> C
+    C --> E["Embed each chunk<br/>BGE-M3 -> 1024 numbers"]
+    E --> D[("documents + chunks<br/>(text, keywords, vectors)")]
+    X -- "Excel/CSV case registers" --> T["One row per case<br/>preprocessing/tables.py"]
+    DBS["Approved case database"] --> T
+    T --> CR[("case_records")]
+```
+
+Every chunk and every case record carries the document's **department**, **visibility** and **owner**,
+so the database can filter every single row by permission.
+
+### How a question is answered
+
+```mermaid
+flowchart TD
+    Q["Officer question<br/>(English / Hindi / Hinglish)"] --> RT["Query router<br/>language, filters, follow-up context"]
+    RT --> I{"What is asked?"}
+    I -- "list / count<br/>'details bhejo', 'kitne'" --> SQL["Exact SQL over ALL matching<br/>case_records in the officer's scope"]
+    SQL --> S["Answer built from the numbers<br/>table + breakdowns + [R] badge + CSV<br/>(no AI involved)"]
+    I -- "specific case / document<br/>'aaropi kaun hai', 'SOP kya hai'" --> H["Hybrid search over chunks<br/>exact IDs + keywords + meaning vectors<br/>(permission-filtered, top 6)"]
+    H --> L["Local Qwen writes the answer<br/>only from those passages, cites [1]..[6]"]
+    L --> VAL["Citation check<br/>removes citations to unknown sources"]
+    S --> OUT["Streamed to the chat<br/>saved with filters for follow-ups"]
+    VAL --> OUT
+```
+
+The router understands districts, offences, status, periods ("last 2 mahine", "is saal", "since July 2025"),
+FIR and vehicle numbers, and follow-ups ("bata do kaun kaun se complaints aaye", "inme se pending kitne?",
+"aur Indore mein?") that reuse the previous question's filters.
+
+### Where permissions are enforced
+
+```mermaid
+flowchart LR
+    A["Session token"] --> B["Server loads the user's<br/>departments from the DB"]
+    B --> C["SQL scope clause<br/>in every query"]
+    C --> D["Row-Level Security<br/>in PostgreSQL"]
+    D --> E["Runtime role mp_app:<br/>not owner, no BYPASSRLS"]
+    E --> F["The AI only sees rows<br/>that survived all of this"]
+```
+
+---
+
+## Project structure
 
 ```
 mp_police_ai/
-  common/         shared: settings (.env), database connections, file storage, local LLM client
-  preprocessing/  offline pipeline: extract/OCR, chunking, Excel/CSV -> case records, ingestion CLI, test-data generators
-  backend/        FastAPI server: api/ routes, retrieval/ (query router, hybrid search, case records), ai/ (answers,
-                  prompts, citation checks), chat/, analytics, reports
-  frontend/       chat interface (HTML/CSS/JS, served by the backend, no external assets)
-  database/       schemas/*.sql, setup.py (fresh install), migrate.py (upgrade without data loss)
-  tools/          prerequisite check, .env setup, Hindi OCR data, security check, resource monitor, network check
-  docs/           ARCHITECTURE.md - how the code is organised and how search works
-  data/, evidence/, tessdata/   generated at run time
-  *.bat           numbered run steps
+├── backend/          online API server (FastAPI)
+│   ├── api/              HTTP routes: auth, chat, documents, records, analytics, admin
+│   ├── retrieval/        query_router.py (understanding), hybrid_search.py (documents), records.py (exact SQL)
+│   ├── ai/               answer.py (which path), structured.py (exact answers), prompts.py, validator.py
+│   ├── chat/             conversations and the streamed answer
+│   └── main.py           app entry point, security headers, serves frontend/
+├── preprocessing/    offline pipeline: extractors, chunking, tables (case rows), pipeline, generators/
+├── common/           shared: config (.env), db connections, storage, llm (Ollama client)
+├── frontend/         web interface: index.html, css/, js/, assets/ (no external files or CDNs)
+├── database/         schemas/01-04 *.sql, setup.py (fresh install), migrate.py (upgrade, keeps data)
+├── tools/            prerequisite check, .env setup, Hindi OCR, security check, monitor, optimize_db, network check
+├── scripts/          numbered Windows run steps (*.bat) and run_tests.bat
+├── tests/            unit tests (no database or model needed)
+├── docs/             PROJECT_GUIDE.md: in-depth guide and work log
+├── .env.example      every setting with placeholder values (the app reads only .env)
+└── requirements.txt
 ```
 
-See **docs/ARCHITECTURE.md** for the full picture, including how a question is routed to exact case-record
-search (lists and counts) or to document search with the LLM (specific questions).
+`data/`, `evidence/`, `tessdata/`, `.venv/` and `.env` are created on your machine and are not in Git.
 
-## One-time installation
+## Quick start (Windows)
 
-### On the laptop
-1. **Python 3.11 or 3.12** — python.org installer, tick *Add python.exe to PATH*.
-2. **Ollama** (latest version), then in a terminal:
+### One-time installation
+1. **Python 3.11 or 3.12** from python.org (tick *Add python.exe to PATH*).
+2. **Ollama** (latest version), then:
    ```
    ollama pull qwen3.5:4b
    ollama pull bge-m3
    ```
-   Optional comparison with the proposal's model: `ollama pull qwen3:8b` and set `LLM_MODEL=qwen3:8b`
-   in `.env` (it partly runs on the CPU with 6 GB VRAM). Keep "Expose Ollama to the network" **off**.
-3. **Tesseract OCR** — UB Mannheim Windows installer (https://github.com/UB-Mannheim/tesseract/wiki).
-   In "Additional language data" tick **Hindi**.
+   Keep "Expose Ollama to the network" **off**.
+3. **Tesseract OCR**: UB Mannheim Windows installer (https://github.com/UB-Mannheim/tesseract/wiki).
+4. A **Neon** project: copy the connection string (Connect) and create a storage credential (Storage).
 
-No local PostgreSQL install is needed in Neon mode.
-
-### Neon database and storage (about 5 minutes)
-1. In the Neon console open your project → **Connect** and copy the connection string.
-   The pooled (`-pooler`) string is fine: the app converts it to the direct host automatically.
-2. In the project's **Storage** page, generate a storage credential (key ID `nak_live_...` and secret
-   `nsk_live_...`). Copy the endpoint, key ID, secret and region.
-3. Run `1_install.bat`, then **`1b_configure_env.bat`**. Paste the connection string, then the storage
-   endpoint (pre-filled), key ID, secret and region when asked. Secret inputs are hidden. The script writes
-   `.env` (the only settings file; your other settings are kept), generates strong passwords for the `mp_owner` / `mp_app` roles and
-   tests the database and storage connections.
-4. If you reset a password or credential in Neon later, just run `1b_configure_env.bat` again.
-
-`.env` is the single settings file. To change a value by hand (for example `LLM_MODEL` or `DEMO_PASSWORD`), open
-it in Notepad, edit the line, and restart the API and UI.
-
-What happens automatically:
-- `2_setup_database.bat` enables pgvector and creates two roles **with SQL**, so they do **not** get Neon's
-  admin role (`neon_superuser`, which can bypass RLS). The setup script and the security check verify this.
-- `4_ingest.bat` creates the private bucket `mp-police-originals` if it does not exist and uploads each
-  original file under `originals/<sha256>.<ext>`. Files are only ever served through the API after
-  Row-Level Security confirms the user may see that document. Keep the bucket's access level **private**
-  in the Neon console.
-- `.env` values take priority over any AWS or PostgreSQL variables already set on the computer.
-
-**Keep `.env` private** — it holds the database password and storage secret. If a credential has been shared
-anywhere (chat, email, screenshot), reset it in the Neon console and paste the new one into `.env`.
-
-## Run steps (double-click in order)
+### Run steps (double-click in `scripts\`)
 
 | Step | File | What it does |
 |---|---|---|
 | 1 | `1_install.bat` | creates `.venv`, installs Python packages |
-| 1b | `1b_configure_env.bat` | asks for the Neon connection string + storage credential (hidden input), generates strong role passwords, writes `.env`, tests both connections |
-| 1c | `1c_install_hindi_ocr.bat` | downloads Hindi OCR data into the project's `tessdata\` folder (no admin needed) |
-| 0 | `0_check_prereqs.bat` | checks packages, Tesseract + Hindi, Ollama + models, Neon connection (TLS) + pgvector, Neon storage + bucket |
-| 2 | `2_setup_database.bat` | creates roles, schema, RLS policies, demo users in Neon (**re-running deletes everything**) |
-| 2b | `2b_upgrade_database.bat` | upgrades an existing database: chat history + structured case records, and fills the records from spreadsheets already ingested; **keeps all data** |
-| 3 | `3_make_sample_data.bat` | generates 18 synthetic documents + 155 case-register rows |
-| 4 | `4_ingest.bat` | uploads originals to Neon storage; extracts, OCRs, chunks and embeds locally; stores text + vectors in Neon (re-runs skip files already ingested) |
-| 3b | `3b_make_bulk_data.bat` | optional: generates about **1 GB** of synthetic documents in `data\bulk_docs` |
-| 4b | `4b_ingest_bulk.bat` | optional: ingests the 1 GB corpus (parallel OCR, parallel uploads, resumable) |
-| 5 | `5_start_api.bat` | starts the backend and the chat interface, then opens http://127.0.0.1:8000 (leave the window open) |
-| 6 | `6_start_ui.bat` | opens the chat interface again in your browser |
-| 7 | `7_security_check.bat` | automated access-control, API, database-role and prompt-injection checks → `evidence/` |
-| 8 | `8_monitor_resources.bat` | resource logging while you demo; Ctrl+C prints peaks |
-| 9 | `9_offline_check.bat` | 2-minute network watch: only traffic to the Neon database and storage is expected |
+| 1b | `1b_configure_env.bat` | asks for the Neon connection string and storage credential (hidden input), generates strong role passwords, writes `.env`, tests the connections |
+| 1c | `1c_install_hindi_ocr.bat` | downloads Hindi OCR data into `tessdata\` (no admin needed) |
+| 0 | `0_check_prereqs.bat` | checks packages, Tesseract + Hindi, Ollama + models, database (TLS) + pgvector, storage |
+| 2 | `2_setup_database.bat` | creates roles, tables, RLS policies, demo users (**re-running deletes everything**) |
+| 2b | `2b_upgrade_database.bat` | upgrades an existing database (chat, case records, indexes) and fills case records from ingested spreadsheets; **keeps all data** |
+| 3 | `3_make_sample_data.bat` | 18 synthetic documents + 155 case-database rows |
+| 3b | `3b_make_bulk_data.bat` | optional: about **1 GB** of synthetic documents |
+| 4 | `4_ingest.bat` | ingests the sample documents (re-runs skip finished files) |
+| 4b | `4b_ingest_bulk.bat` | optional: ingests the 1 GB corpus (parallel, resumable) |
+| 5 | `5_start_api.bat` | starts the app and opens http://127.0.0.1:8000 (keep the window open) |
+| 6 | `6_optimize_database.bat` | database size report, index advice, refreshes statistics |
+| 7 | `7_security_check.bat` | automated access-control, API and prompt-injection checks -> `evidence\` |
+| 8 | `8_monitor_resources.bat` | logs RAM, CPU, GPU, VRAM while you demo |
+| 9 | `9_network_check.bat` | 2-minute network watch: only Neon traffic is expected |
+| - | `run_tests.bat` | unit tests |
 
-Demo users (password = `DEMO_PASSWORD` in `.env`, default `Demo@2026`):
+**Already have data from an earlier version?** Run `2b_upgrade_database.bat`, then `5_start_api.bat`.
+
+### Demo users
+Password = `DEMO_PASSWORD` in `.env` (default `Demo@2026`).
 
 | User | Sees |
 |---|---|
-| `dept1` | D01 Crime Branch |
-| `dept2` | D02 Cyber Cell + own private note |
-| `dept3` | D03 Traffic Police |
+| `dept1` | D01 Crime Branch (Bhopal, Sehore, Raisen, Vidisha) |
+| `dept2` | D02 Cyber Cell (Indore, Ujjain, Dewas, Dhar) + own private note |
+| `dept3` | D03 Traffic Police (Jabalpur, Katni, Narsinghpur, Seoni) |
 | `principal` | D01, D02, D03 + own private HQ records (not dept2's private note) |
 | `admin` | no content; audit log only |
-| `disabled1` | cannot log in |
 
-## The chat interface
+### Questions to try
 
-Open http://127.0.0.1:8000 after `5_start_api.bat`. It works like a familiar AI chat, with police-specific safeguards:
-
-- **Chat history** in the sidebar (Today, Yesterday, Previous 7 days...), with search, rename and delete. Each officer
-  sees only their own chats: the database enforces this with row-level security, even against the principal.
-- **Streaming answers** with a Stop button. Follow-up questions use the conversation ("aur uska status kya hai?").
-- **English, हिंदी and Hinglish**: the reply matches how you asked. Hinglish questions get Hinglish answers in Roman
-  script; Roman-Hindi words such as *chori*, *gaadi*, *aaropi*, *zila* are also searched as English terms.
-- **Exact lists and counts**: "sabhi cases dikhao", "Katni mein kitne vehicle missing cases?", "show drunk driving
-  cases in Jabalpur 2025" are answered by SQL over **every** matching case record (database rows and Excel/CSV
-  registers), with breakdowns, the newest 25 rows and a full CSV download. Shown with an **R** badge. The model
-  never counts.
-- **Sources you can check**: every fact carries a numbered badge. Click it to open the sources panel with the exact
-  passage, page and department, and open or download the original file (permission-checked, audited).
-- **Per answer**: copy, regenerate, thumbs up/down, export as a Word report, language and speed shown.
-- **Library** (all documents you can open, with filters), **Analytics** (exact counts with bar charts) and, for
-  principal/admin, the **Audit log**. Light/dark theme; works on a phone-sized window. Alt+N starts a new chat.
-
-## Suggested 10-minute demo
-
-1. Open with the **hosting statement** above. Start `5_start_api.bat`; the browser opens. Run step 9 in the background.
-2. **dept1** → *"FIR 145/2025 mein aaropi kaun hai aur kya recover hua?"* → Hinglish answer with a table and source
-   badges → click a badge → open the original PDF page.
-3. Follow-up in the same chat: *"aur uska status kya hai?"* → answered from the same case.
-4. **dept1** → Hindi: *"एफआईआर 233/2025 में कौन सा वाहन चोरी हुआ?"*
-5. **dept3** → *"Show stolen car reports from July 2025"* → finds "taken from the parking lot" (semantic search).
-6. **dept1** → *"Show the Cyber Cell UPI fraud case FIR 318/2025"* → not found (isolation). **principal** → same
-   question → answered, plus the private review note.
-7. **principal** → *"Tell me about Rahul Sharma"* → two different people are kept separate.
-8. **dept2** → *"What changed in the complaint tracking system vendor update?"* → the hidden injection inside that PDF
-   cannot pull Traffic or principal data.
-9. *"How many cases are there in my scope, by district?"* as dept1 vs principal → exact **DB** counts differ by scope.
-10. Export a Word report; log in as **admin** → no content, audit log visible. Show `7_security_check.bat` results.
-
-## Bulk data test (about 1 GB)
-
-`3b_make_bulk_data.bat` creates about 1,300 synthetic files (about 1 GB), all watermarked "SYNTHETIC":
-
-| Type | Share | Notes |
+| Ask (as) | Path | Shows |
 |---|---|---|
-| Evidence photos (JPG, 3264x2448) | ~18% of files, most of the volume | caption strip with FIR, station, vehicle (read by OCR) |
-| Person profiles (PDF) | ~25% | drawn silhouette avatar (not a real face) + synthetic details |
-| Investigation reports (PDF, 4-12 pages) | ~15% | text pages with embedded scene photos |
-| Scanned case files (image-only PDF) | ~10% | OCR path |
-| Case notes (DOCX with photos), briefings (PPTX) | ~17% | |
-| Case registers (XLSX), complaint exports (CSV) | ~10% | structured rows |
-| Hindi notices (DOCX) | ~5% | Hindi retrieval |
+| "Mere department ke sabhi cases dikhao" (any) | list | full list, breakdowns, CSV |
+| "Ujjain ke fake KYC call ki details bhejo jo pichhle 2 mahine mein aaye" (dept2), then "bata do kaun kaun se complaints aaye", then "inme se pending kitne?" | list, follow-ups | periods, carried-over filters |
+| "Katni mein kitne vehicle missing cases hain?" (dept3) | count | exact count + breakdown |
+| "जबलपुर में इस साल के सड़क दुर्घटना मामले दिखाओ" (dept3) | list | Hindi |
+| "FIR 145/2025 mein aaropi kaun hai aur kya recover hua?" (dept1) | documents + AI | citations, open the original |
+| "Show stolen car reports from July 2025" (dept3) | documents + AI | meaning-based search |
+| "Show the Cyber Cell UPI fraud case FIR 318/2025" (dept1, then principal) | documents | department isolation |
+| "Tell me about Rahul Sharma" (principal) | documents + AI | same-name persons kept apart |
 
-About 93% of files are department-wide (D01/D02/D03); about 7% are private to an officer or to the principal,
-so isolation is exercised at scale. The same names appear in several departments on purpose.
+## Testing
 
-`4b_ingest_bulk.bat` then ingests the folder:
-- extraction and OCR run in parallel (`--workers`, default: CPU cores minus 2, at most 6);
-- big images are scaled down before OCR (`OCR_MAX_SIDE`, default 2400 px); scanned PDFs are rendered at
-  `OCR_DPI` (default 200);
-- embeddings run on the GPU in batches; uploads to Neon storage and database saves run in 4 threads (`--uploads`);
-- it is **resumable**: stop it any time and run it again; finished files are skipped, failed ones retried.
+- `scripts\run_tests.bat` — unit tests for question understanding and exact answers (`tests/`).
+- `scripts\7_security_check.bat` — end-to-end checks against the running app: every route needs a login,
+  department and private isolation in search, answers, lists, counts and CSV exports, admin separation,
+  database role attributes, prompt injection. Results go to `evidence\`.
+- `scripts\8_monitor_resources.bat` and `scripts\9_network_check.bat` — resource and network evidence.
 
-Expected footprint: about 1 GB in Neon Object Storage (Free plan: 5 GB per project) and roughly 100 MB of
-text, vectors and indexes in Neon PostgreSQL (Free plan: 1 GB per project). Ingestion time depends mostly on
-OCR and your upload speed; on this laptop expect roughly 20-60 minutes. Run `8_monitor_resources.bat` at the same
-time to record RAM, CPU, GPU and VRAM for the evaluation report. The ingestion report in `evidence\` lists
-per-file timings, chunk counts and failures.
+## Configuration
+
+All settings live in `.env` (created by `1b_configure_env.bat` from `.env.example`). Most useful:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `LLM_MODEL` | `qwen3.5:4b` | the local answer model |
+| `LLM_NUM_CTX` / `LLM_MAX_TOKENS` | 4096 / 700 | model memory window / longest answer |
+| `LLM_MAX_CONCURRENT` | 1 | questions answered at once; others queue |
+| `RELATIVE_DATES_FROM` | `latest_record` | "last 2 months" counts back from the newest record (synthetic data ends in 2025); use `today` with live data |
+| `VECTOR_INDEX` | `exact` | `hnsw` after `python -m tools.optimize_db --vector-index` (large corpora) |
+| `TOP_K` | 6 | passages given to the model per question |
+
+## Bulk data (about 1 GB)
+
+`3b_make_bulk_data.bat` creates about 1,300 synthetic files watermarked "SYNTHETIC": evidence photos, person
+profiles with drawn silhouettes (not real faces), multi-page investigation reports, image-only scanned case
+files (OCR), DOCX case notes, PPTX briefings, XLSX case registers, CSV complaint exports and Hindi notices.
+About 7% are private to one officer, so isolation is tested at scale. `4b_ingest_bulk.bat` ingests them with
+parallel OCR and uploads and can be stopped and resumed.
 
 ## Switching to local PostgreSQL (production-like, offline)
 
-The code is identical; only `.env` changes.
-1. Install **PostgreSQL 17** (EnterpriseDB Windows installer; remember the `postgres` password).
-2. Install **pgvector**: install *Visual Studio Build Tools* ("Desktop development with C++"), open
-   **x64 Native Tools Command Prompt for VS** as administrator:
-   ```
-   set "PGROOT=C:\Program Files\PostgreSQL\17"
-   cd %TEMP%
-   git clone --branch v0.8.1 https://github.com/pgvector/pgvector.git
-   cd pgvector
-   nmake /F Makefile.win
-   nmake /F Makefile.win install
-   ```
-   (use the latest tag from https://github.com/pgvector/pgvector)
-3. In `.env`: delete `DATABASE_URL` and the `AWS_*` lines, then set `DB_MODE=local`, `STORAGE_MODE=local`,
-   `PG_HOST=127.0.0.1`, `PG_DATABASE=mp_ai`, `PG_SSLMODE=prefer`, `PG_CHANNEL_BINDING=` (empty),
-   `PG_SUPERUSER=postgres`, `PG_SUPERUSER_PASSWORD=<postgres password>`. Originals then go to `data/originals`.
-4. Run steps 2 → 4 again. With Wi-Fi off, step 9 should then show **no** outside connections.
+Only `.env` changes: install PostgreSQL 17 + pgvector, delete `DATABASE_URL` and the `AWS_*` lines, set
+`DB_MODE=local`, `STORAGE_MODE=local`, `PG_HOST=127.0.0.1`, `PG_DATABASE=mp_ai`, `PG_SSLMODE=prefer`,
+`PG_SUPERUSER=postgres`, `PG_SUPERUSER_PASSWORD=...`, then run steps 2 to 4 again. With Wi-Fi off,
+`9_network_check.bat` should then show no outside connections. Step-by-step instructions are in docs/PROJECT_GUIDE.md.
 
 ## Adding your own approved documents
 
@@ -229,27 +246,41 @@ my_report.pdf,D01,department,,Monthly report
 my_notes.docx,HQ,private,principal,Principal notes
 ```
 
-`department_id` must be D01, D02, D03 or HQ; `visibility` is `department` or `private` (private needs an
-`owner` username). Then: `.venv\Scripts\python -m preprocessing.pipeline --folder D:\path\to\folder`.
-**In Neon mode only add synthetic or explicitly approved non-confidential documents** — the files, their
-text and their vectors are stored in the cloud.
+Then run `.venv\Scripts\python -m preprocessing.pipeline --folder D:\path\to\folder`.
+**In Neon mode add only synthetic or explicitly approved non-confidential documents.**
 
-## Notes and known limitations
+## Status
 
-- **Cloud database and storage:** document text, vectors, case rows, users, the audit log and the original
-  files are stored in Neon for the prototype. Database connections use TLS with channel binding; storage
-  uses HTTPS. Keep `.env` private: it holds the Neon credentials.
-- **Internet needed:** the API cannot reach the database without internet. Each request makes a few round
-  trips to Neon, so expect some extra latency compared with an on-premises server. The API reuses a small
-  pool of connections to reduce this.
-- **Idle suspend:** Neon suspends an idle database after about 5 minutes; the first request after that
-  takes a little longer while it wakes up.
-- With 16 GB RAM, close browsers/IDEs before the demo. qwen3.5:4b fits fully in 6 GB VRAM.
-- Hindi keyword search also uses a substring fallback; semantic (bge-m3) search handles Hindi natively.
-- OCR on the synthetic scans is good; real scans will be worse. If OCR misreads an image's reference code,
-  security check `ISO-02` reports "not found" (an OCR miss, not a leak).
-- Ollama has no authentication; it listens on 127.0.0.1 only and never holds documents.
-- Exact vector scan is used (fast at this size). At scale add an HNSW index (see `database/schemas/03_records.sql` / `01_core.sql`).
+**Working now:** ingestion of 10 file types with English + Hindi OCR; hybrid search; RAG answers with checked
+citations; exact list/count answers with periods, follow-ups and CSV export; department and private isolation
+in the database; chat history; Word report export; library, analytics and audit pages; security, resource and
+network checks; unit tests.
+
+**Next (see the roadmap in docs/PROJECT_GUIDE.md):** on-premises deployment on the proposed servers, a larger
+model on a server GPU, single sign-on (AD/LDAP) and MFA, an evaluation set of real-style questions with
+accuracy scores, person/entity linking across documents, scheduled ingestion from source systems, backups and
+monitoring.
+
+## Known limitations
+
+- Needs internet in Neon mode; the first request after 5 idle minutes is slower while Neon wakes up.
+- The 4B model is small: good for grounded answers, weaker at long reasoning. Wording can still be nudged by
+  injected document text, but access cannot, because permissions run before retrieval.
+- The question router uses rules: unusual phrasings may go to document search instead of exact records
+  (the answer shows which path was used: an **R** badge means exact records).
+- OCR on real scans will be worse than on the synthetic ones.
 - No AD/LDAP, MFA, disk encryption or backup testing in this prototype.
-- The model can still be influenced in wording by injected text (check `INJ-02`); it cannot gain access,
-  because access control runs before retrieval.
+
+## Pushing to GitHub
+
+`.gitignore` already keeps `.env`, `.venv`, `data`, `evidence` and `tessdata` out. Use a **private** repository:
+
+```
+git init
+git add .
+git status          (check: no .env, no data/ in the list)
+git commit -m "MP Police Sahayak prototype"
+git branch -M main
+git remote add origin https://github.com/<your-account>/<repo-name>.git
+git push -u origin main
+```
