@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MP Police Sahayak</title>
+  <link rel="icon" href="/static/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/css/styles.css">
+</head>
+<body>
+
+<!-- ============================== Login ============================== -->
+<div id="login" class="login" hidden>
+  <form id="login-form" class="login-card" autocomplete="off">
+    <div class="login-mark" aria-hidden="true"></div>
+    <h1>MP Police Sahayak</h1>
+    <p class="login-sub">Private assistant for your permitted records. Ask in English, हिंदी or Hinglish.</p>
+    <label for="login-user">Username</label>
+    <input id="login-user" name="username" required autocomplete="username" spellcheck="false">
+    <label for="login-pass">Password</label>
+    <input id="login-pass" name="password" type="password" required autocomplete="current-password">
+    <p id="login-error" class="login-error" role="alert" hidden></p>
+    <button type="submit" class="btn btn-primary btn-block" id="login-btn">Sign in</button>
+    <p class="login-note">Prototype with synthetic data. The database and file storage are cloud-hosted for this
+      prototype only; production runs on-premises. The AI model runs on this laptop.</p>
+  </form>
+</div>
+
+<!-- ============================== App ============================== -->
+<div id="app" class="app" hidden>
+  <aside id="sidebar" class="sidebar" aria-label="Conversations and navigation">
+    <div class="side-top">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Sahayak</span>
+      </div>
+      <button class="icon-btn only-mobile" id="close-sidebar" aria-label="Close menu"></button>
+    </div>
+    <button class="btn btn-new" id="new-chat"><span class="i i-plus" aria-hidden="true"></span>New chat</button>
+    <nav class="side-nav" aria-label="Pages">
+      <button class="nav-item" data-page="chat"><span class="i i-chat" aria-hidden="true"></span>Chats</button>
+      <button class="nav-item" data-page="library"><span class="i i-book" aria-hidden="true"></span>Library</button>
+      <button class="nav-item" data-page="analytics"><span class="i i-chart" aria-hidden="true"></span>Analytics</button>
+      <button class="nav-item" data-page="audit" hidden><span class="i i-shield" aria-hidden="true"></span>Audit log</button>
+    </nav>
+    <div class="side-search">
+      <input id="conv-filter" type="search" placeholder="Search chats" aria-label="Search chats">
+    </div>
+    <div id="conv-list" class="conv-list" role="list"></div>
+    <div class="side-foot">
+      <div class="status-line" id="status-line"></div>
+      <div class="user-card">
+        <div class="avatar" id="user-avatar" aria-hidden="true"></div>
+        <div class="user-meta">
+          <div class="user-name" id="user-name"></div>
+          <div class="user-scope" id="user-scope"></div>
+        </div>
+        <button class="icon-btn" id="theme-btn" aria-label="Switch light or dark theme"></button>
+        <button class="icon-btn" id="logout-btn" aria-label="Sign out"></button>
+      </div>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="icon-btn only-mobile" id="open-sidebar" aria-label="Open menu"></button>
+      <h2 class="top-title" id="top-title">New chat</h2>
+      <div class="top-badges">
+        <span class="badge" id="model-badge" title="The language model runs locally on this laptop"></span>
+        <span class="badge badge-scope" id="scope-badge"></span>
+      </div>
+    </header>
+
+    <!-- Chat -->
+    <section id="view-chat" class="view view-chat">
+      <div id="thread" class="thread" aria-live="polite"></div>
+      <div class="composer-wrap">
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" placeholder="Ask about your records in English, हिंदी or Hinglish"
+                    aria-label="Message"></textarea>
+          <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" disabled></button>
+        </form>
+        <p class="composer-note">Answers use only documents you are allowed to see, with sources. Check important
+          facts in the original file.</p>
+      </div>
+    </section>
+
+    <!-- Library -->
+    <section id="view-library" class="view view-page" hidden>
+      <div class="page">
+        <div class="page-head">
+          <h1>Library</h1>
+          <p class="page-sub" id="lib-sub"></p>
+        </div>
+        <div class="toolbar">
+          <input id="lib-filter" type="search" placeholder="Filter by file name or title" aria-label="Filter documents">
+          <select id="lib-dept" aria-label="Department"><option value="">All departments</option></select>
+          <select id="lib-type" aria-label="File type"><option value="">All types</option></select>
+        </div>
+        <div class="table-wrap"><table class="table" id="lib-table"></table></div>
+        <p class="page-foot" id="lib-foot"></p>
+      </div>
+    </section>
+
+    <!-- Analytics -->
+    <section id="view-analytics" class="view view-page" hidden>
+      <div class="page">
+        <div class="page-head">
+          <h1>Analytics</h1>
+          <p class="page-sub">Exact counts from the case register, limited to your departments. The model only explains
+            the numbers; it never calculates them.</p>
+        </div>
+        <div class="segmented" id="ana-tabs" role="tablist" aria-label="Analysis"></div>
+        <div class="ana-total" id="ana-total"></div>
+        <div class="bars" id="ana-bars"></div>
+        <div class="ana-actions">
+          <button class="btn" id="ana-explain">Explain this</button>
+        </div>
+        <div class="ana-explain" id="ana-text" hidden></div>
+      </div>
+    </section>
+
+    <!-- Audit -->
+    <section id="view-audit" class="view view-page" hidden>
+      <div class="page">
+        <div class="page-head">
+          <h1>Audit log</h1>
+          <p class="page-sub">Every sign-in, search, answer, download and export, newest first.</p>
+        </div>
+        <div class="table-wrap"><table class="table" id="audit-table"></table></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Sources drawer -->
+  <aside id="drawer" class="drawer" aria-label="Sources" aria-hidden="true">
+    <div class="drawer-head">
+      <h3 id="drawer-title">Sources</h3>
+      <button class="icon-btn" id="drawer-close" aria-label="Close sources"></button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </aside>
+</div>
+
+<dialog id="modal" class="modal"></dialog>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<script src="/static/js/app.js"></script>
+</body>
+</html>

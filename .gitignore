@@ -1,0 +1,7 @@
+.env
+.venv/
+data/
+evidence/
+__pycache__/
+tessdata/
+node_modules
