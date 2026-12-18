@@ -15,7 +15,7 @@ from common.db import user_conn
 
 from backend.security import CurrentUser
 
-from .query_router import Filters
+from .filters import Filters
 
 _SCOPE = ("((r.visibility = 'department' AND r.department_id = ANY(%(depts)s)) "
           " OR (r.visibility = 'private' AND r.owner_id = %(uid)s))")

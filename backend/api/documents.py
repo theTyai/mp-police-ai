@@ -13,7 +13,7 @@ from backend import audit
 from backend.ai import answer
 from backend.http_files import attachment
 from backend.retrieval import hybrid_search
-from backend.security import CurrentUser, current_user, require_content_reader
+from backend.security import CurrentUser, content_reader
 
 router = APIRouter(prefix="/api", tags=["documents"])
 
@@ -30,8 +30,7 @@ class AskIn(BaseModel):
 
 
 @router.get("/documents")
-def list_documents(user: CurrentUser = Depends(current_user)):
-    require_content_reader(user)
+def list_documents(user: CurrentUser = Depends(content_reader)):
     with user_conn(user.user_id) as conn:
         docs = conn.execute(
             "SELECT doc_id, filename, title, department_id, visibility, file_type, page_count, "
@@ -40,8 +39,7 @@ def list_documents(user: CurrentUser = Depends(current_user)):
 
 
 @router.get("/documents/{doc_id}/file")
-def get_file(doc_id: int, user: CurrentUser = Depends(current_user)):
-    require_content_reader(user)
+def get_file(doc_id: int, user: CurrentUser = Depends(content_reader)):
     with user_conn(user.user_id) as conn:  # RLS: returns nothing if not permitted
         doc = conn.execute("SELECT filename, storage_path FROM documents WHERE doc_id = %s", (doc_id,)).fetchone()
     if not doc:
@@ -58,8 +56,7 @@ def get_file(doc_id: int, user: CurrentUser = Depends(current_user)):
 
 
 @router.post("/search")
-def search(body: SearchIn, user: CurrentUser = Depends(current_user)):
-    require_content_reader(user)
+def search(body: SearchIn, user: CurrentUser = Depends(content_reader)):
     results = hybrid_search.search(user, body.query, body.mode, body.k)
     audit.log(user.user_id, user.username, "search",
               {"query": body.query, "mode": body.mode, "doc_ids": sorted({r["doc_id"] for r in results})})
@@ -67,8 +64,7 @@ def search(body: SearchIn, user: CurrentUser = Depends(current_user)):
 
 
 @router.post("/ask")
-def ask(body: AskIn, user: CurrentUser = Depends(current_user)):
-    require_content_reader(user)
+def ask(body: AskIn, user: CurrentUser = Depends(content_reader)):
     try:
         result = answer.ask(user, body.question, body.k)
     except llm.OllamaError as exc:

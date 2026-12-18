@@ -124,7 +124,7 @@ flowchart LR
 mp_police_ai/
 ├── backend/          online API server (FastAPI)
 │   ├── api/              HTTP routes: auth, chat, documents, records, analytics, admin
-│   ├── retrieval/        query_router.py (understanding), hybrid_search.py (documents), records.py (exact SQL)
+│   ├── retrieval/        query_router.py (intent) + filters.py + periods.py, hybrid_search.py (documents), records.py (SQL)
 │   ├── ai/               answer.py (which path), structured.py (exact answers), prompts.py, validator.py
 │   ├── chat/             conversations and the streamed answer
 │   └── main.py           app entry point, security headers, serves frontend/
@@ -135,7 +135,7 @@ mp_police_ai/
 ├── tools/            prerequisite check, .env setup, Hindi OCR, security check, monitor, optimize_db, network check
 ├── scripts/          numbered Windows run steps (*.bat) and run_tests.bat
 ├── tests/            unit tests (no database or model needed)
-├── docs/             PROJECT_GUIDE.md: in-depth guide and work log
+├── docs/             CODE_MAP.md: where things are and how to trace an error; PROJECT_GUIDE.md: in-depth guide
 ├── .env.example      every setting with placeholder values (the app reads only .env)
 └── requirements.txt
 ```

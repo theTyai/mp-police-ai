@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import config, storage
+from common import config, errors, storage
 from common.db import owner_conn
 
 from .pipeline import sync_case_register_records
@@ -48,7 +48,7 @@ def main() -> None:
             print(f"  [{i}/{len(docs)}] {d['filename']}: {n} record(s)", flush=True)
         except Exception as exc:
             failed.append(d["filename"])
-            print(f"  [{i}/{len(docs)}] ! {d['filename']}: {str(exc).splitlines()[0][:200]}", flush=True)
+            print(f"  [{i}/{len(docs)}] ! {d['filename']}: {errors.short(exc)}", flush=True)
     with owner_conn() as conn:
         n_all = conn.execute("SELECT count(*) AS n FROM case_records").fetchone()["n"]
     print(f"\nAdded {total} record(s) from documents in {time.perf_counter() - t0:.0f} s. "

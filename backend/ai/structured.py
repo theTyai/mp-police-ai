@@ -5,7 +5,7 @@ backend.retrieval.records.search(); the [R] badge opens the full result with a C
 """
 from datetime import date
 
-from backend.retrieval.query_router import Filters
+from backend.retrieval.filters import Filters
 
 MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
                "October", "November", "December"]

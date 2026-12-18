@@ -92,32 +92,40 @@ def qa_messages(question: str, history: list[dict], hits: list[dict], lang: str,
             {"role": "user", "content": prompts.user_prompt(question, used, lang)}], used
 
 
+def find_passages(user: CurrentUser, question: str, history: list[dict], lang: str, intent: str,
+                  k: int | None = None) -> tuple[list[dict], list[dict]]:
+    """Permission-filtered document search for a qa / draft question.
+    Returns (messages for the model, passages that fit); both are empty when nothing matched."""
+    hits = hybrid_search.search(user, query_router.retrieval_query(question, history), mode="hybrid", k=k)
+    return qa_messages(question, history, hits, lang, intent) if hits else ([], [])
+
+
 def ask(user: CurrentUser, question: str, k: int | None = None, history: list[dict] | None = None) -> dict:
-    """Non-streaming answer (used by /api/ask and the security checks)."""
+    """Non-streaming answer (used by /api/ask and the security checks). Same steps as backend.chat.stream."""
     history = history or []
     t0 = time.perf_counter()
     plan = route(user, question, history)
-    lang = plan["language"]
-    if plan["intent"] == "chat":
-        return {"question": question, "language": lang, "intent": "chat", "answer": chat_answer(question, lang),
-                "citations": [], "warnings": [], "evidence": [], "records": None,
-                "timing": {"total_seconds": round(time.perf_counter() - t0, 2)}, "llm": None}
+    lang, intent = plan["language"], plan["intent"]
+
+    def reply(answer: str, citations=(), warnings=(), evidence=(), records=None, llm_stats=None, **timing) -> dict:
+        timing.setdefault("total_seconds", round(time.perf_counter() - t0, 2))
+        return {"question": question, "language": lang, "intent": intent, "answer": answer,
+                "citations": list(citations), "warnings": list(warnings), "evidence": list(evidence),
+                "records": records, "timing": timing, "llm": llm_stats}
+
+    if intent == "chat":
+        return reply(chat_answer(question, lang))
     if plan["records"] is not None:
-        answer, citations, warnings = structured_answer(plan)
-        return {"question": question, "language": lang, "intent": plan["intent"], "answer": answer,
-                "citations": citations, "warnings": warnings, "evidence": [], "records": records_summary(plan),
-                "timing": {"total_seconds": round(time.perf_counter() - t0, 2)}, "llm": None}
-    hits = hybrid_search.search(user, query_router.retrieval_query(question, history), mode="hybrid", k=k)
-    t_search = time.perf_counter() - t0
+        text, citations, warnings = structured_answer(plan)
+        return reply(text, citations, warnings, records=records_summary(plan))
+    messages, hits = find_passages(user, question, history, lang, intent, k=k)
+    t_search = round(time.perf_counter() - t0, 2)
     if not hits:
-        return {"question": question, "language": lang, "intent": plan["intent"], "answer": prompts.NOT_FOUND[lang],
-                "citations": [], "warnings": ["No permitted evidence matched the question; the model was not called."],
-                "evidence": [], "records": None, "timing": {"search_seconds": round(t_search, 2)}, "llm": None}
-    messages, hits = qa_messages(question, history, hits, lang, plan["intent"])
+        return reply(prompts.NOT_FOUND[lang],
+                     warnings=["No permitted evidence matched the question; the model was not called."],
+                     search_seconds=t_search)
     out = llm.chat_messages(messages)
-    answer, citations, warnings = validator.validate(out["text"], hits, question=question)
+    text, citations, warnings = validator.validate(out["text"], hits, question=question)
     warnings += llm.output_warnings(out["stats"])
-    return {"question": question, "language": lang, "intent": plan["intent"], "answer": answer, "citations": citations,
-            "warnings": warnings, "evidence": validator.evidence_list(hits), "records": None,
-            "timing": {"search_seconds": round(t_search, 2), "total_seconds": round(time.perf_counter() - t0, 2)},
-            "llm": out["stats"]}
+    return reply(text, citations, warnings, validator.evidence_list(hits), llm_stats=out["stats"],
+                 search_seconds=t_search)

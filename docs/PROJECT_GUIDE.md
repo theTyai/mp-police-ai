@@ -211,7 +211,7 @@ over **all** matching rows; the answer text is generated from those numbers by c
 
 ### 2.10 Understanding the question: the query router
 
-Before anything is searched, `backend/retrieval/query_router.py` reads the question with plain rules
+Before anything is searched, `backend/retrieval/query_router.py` (with `filters.py` and `periods.py`) reads the question with plain rules
 (regular expressions) and decides:
 
 - **Language**: Devanagari letters → Hindi; Roman letters with words like *hai, kitne, dikhao, mahine* →
@@ -309,7 +309,8 @@ before the table existed, by reading their originals back from storage.
 
 ## 5. Journey of a question (answering)
 
-Entry point: `POST /api/chat/stream` → `backend/chat/stream.py::stream_answer`.
+Entry point: `POST /api/chat/stream` → `backend/chat/stream.py::stream_answer`. Each step below has a name that is
+printed if it fails (see `docs/CODE_MAP.md`).
 
 1. **Load the conversation** (`_load_conversation`): create or open it, save the officer's message, load the
    last 12 messages with the filters each answer used.
@@ -367,7 +368,7 @@ cut off, with no citations.
 | Row-Level Security | PostgreSQL policies on documents, chunks, case_records, case_register, conversations, messages, audit_log check `app_can_see(department, visibility, owner)` for the identity set in this transaction | `database/schemas/*.sql` |
 | Runtime role | `mp_app` is not the table owner, has no `BYPASSRLS`, is not `neon_superuser`, so RLS can never be switched off from the app | `database/setup.py` verifies this |
 | Identity per transaction | `set_config('app.user_id', ..., true)`: ends with the transaction, so a pooled connection never carries the previous user's identity | `common/db.py` |
-| Admin separation | `admin` manages the platform but gets 403 on all content | `security.require_content_reader` |
+| Admin separation | `admin` manages the platform but gets 403 on all content | `security.content_reader` (route dependency) |
 | Files | originals are served only after an RLS-checked lookup of the document; every download is audited | `backend/api/documents.py` |
 | Model | Ollama listens on 127.0.0.1 only and never touches the database | `common/llm.py` |
 | Web | strict Content-Security-Policy (no external scripts, fonts or CDNs), no-store caching, frame denial | `backend/main.py` |
@@ -437,14 +438,18 @@ Schema files: `01_core.sql` (base tables, permission functions, RLS), `02_chat.s
 | `api/documents.py` | document list, original file download, `/api/search`, `/api/ask` |
 | `api/records.py` | `/api/records/query`, `/api/records/export` (CSV) |
 | `api/analytics.py`, `api/admin.py` | analytics data, audit log |
-| `retrieval/query_router.py` | language, filters, periods, follow-ups, intent (section 2.10) |
+| `retrieval/query_router.py` | language, follow-ups, intent; `understand()` is the entry point (section 2.10) |
+| `retrieval/filters.py` | the `Filters` object and `extract_filters`: district, offence, status, FIR, person, station, amount |
+| `retrieval/periods.py` | time periods: "last 2 mahine", "is saal", date ranges |
+| `retrieval/language.py` | filler words, "not", Hindi names to Latin spelling |
 | `retrieval/hybrid_search.py` | exact + keyword + vector search with RRF (sections 2.5–2.6) |
 | `retrieval/records.py` | exact SQL over `case_records`: totals, breakdowns, rows, CSV, period anchor |
 | `ai/answer.py` | chooses the path and produces the answer |
 | `ai/structured.py` | list/count answers in English, Hinglish, Hindi |
 | `ai/prompts.py` | system and user prompts for the document path |
 | `ai/validator.py` | citation checking |
-| `chat/store.py`, `chat/stream.py` | conversation storage; the streamed answer |
+| `chat/store.py`, `chat/stream.py` | conversation storage; the streamed answer (names the failing step on error) |
+| `common/errors.py` | the one error report format: area, step, error, project file:line |
 
 ### frontend/
 `index.html` (layout), `css/styles.css` (navy and brass theme, light/dark), `js/app.js` (chat, streaming,

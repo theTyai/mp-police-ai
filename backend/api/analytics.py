@@ -2,7 +2,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend import analytics, audit
-from backend.security import CurrentUser, current_user, require_content_reader
+from backend.security import CurrentUser, content_reader, current_user
 
 router = APIRouter(prefix="/api/analytics", tags=["analytics"])
 
@@ -13,8 +13,7 @@ def analytics_list(user: CurrentUser = Depends(current_user)):
 
 
 @router.get("/{name}")
-def analytics_run(name: str, explain: bool = False, user: CurrentUser = Depends(current_user)):
-    require_content_reader(user)
+def analytics_run(name: str, explain: bool = False, user: CurrentUser = Depends(content_reader)):
     if name not in analytics.QUERIES:
         raise HTTPException(status_code=404, detail="Unknown analysis")
     data = analytics.explain(user, name) if explain else analytics.run(user, name)

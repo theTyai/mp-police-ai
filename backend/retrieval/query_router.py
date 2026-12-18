@@ -1,21 +1,36 @@
+"""Query understanding: language, intent, filters and follow-up context.
 
-"""Query understanding: language, intent and filters.
+Every question is routed to one of these paths:
+  chat   "hello", "thank you", "aap kya kar sakte ho?"                        -> fixed friendly reply
+  list   "sabhi cases dikhao", "Ujjain ke fake KYC call ki details bhejo"   -> exact SQL over case_records
+  count  "Katni mein kitne cases", "how many fraud cases by district"        -> exact SQL counts + breakdowns
+  qa     "FIR 145/2025 mein aaropi kaun hai?", "cyber fraud SOP kya hai?"   -> hybrid document search + LLM
 
-Every question is routed to one of three paths:
-  list   "sabhi cases dikhao", "show all vehicle missing cases in Katni"  -> exact SQL over case_records
-  count  "Katni mein kitne cases", "how many fraud cases by district"      -> exact SQL counts + breakdowns
-  qa     "FIR 145/2025 mein aaropi kaun hai?"                               -> hybrid document search + LLM
-Filters (district, offence, status, year, month, FIR, vehicle) are read from English, Hinglish or Hindi.
+Filters are read from English, Hinglish or Hindi:
+  district, offence, status, year, month, a time period ("last 2 mahine", "is saal", "since July 2025"),
+  FIR number, vehicle number, person name, police station and amount ("5 lakh se zyada").
+"not closed", "Bhopal ke alawa" and "band nahi hue" exclude instead of include.
+Words that no filter used are kept in Filters.ignored and shown to the officer with the answer.
+Short follow-ups ("bata do kaun kaun se complaints aaye", "inme se pending kitne?", "aur Indore mein?")
+inherit the filters of the previous question, so the officer does not have to repeat them.
+
+Everything here is plain rules (regular expressions), so the routing is fast, predictable and testable.
+Filters live in filters.py, time periods in periods.py. See tests/test_query_router.py for examples.
 """
 import re
-from dataclasses import asdict, dataclass, field
+from datetime import date
+
+from .filters import COUNT_RE, FIR_RE, VEHICLE_RE, Filters, extract_filters
+from .periods import _UNITS
 
 # ---------------------------------------------------------------- language
-_HINGLISH_MARKERS = set("""hai hain kya kyu kyun kyon kaun kaunsa kaunse kab kahan kahaan kaise kitne kitni kitna mein mai
-ka ki ke ko se aur nahi nahin batao bataiye batana dikhao dikhaiye dikhana karo kariye chahiye wala wali waale tha thi
-raha rahi rahe hua hui hue gaya gayi gaye uska uski uske unka unki unke iska iski iske yeh ye woh wo saare sabhi koi
-kuch abhi pehle baad liye hum mujhe aap apne kripya jaankari jankari chori chor gaadi gadi aaropi mulzim thana thane
-zila jila shikayat giraftar giraftaar dhokha thagi hadsa lapata gayab mahina saal kab tak mere meri mera""".split())
+_HINGLISH_MARKERS = set("""hai hain kya kyu kyun kyon kaun kon kaunsa kaunse konse kab kahan kahaan kaise kitne kitni
+kitna mein mai ka ki ke ko se aur nahi nahin batao bataiye batana bata dikhao dikhaiye dikhana dikha karo kariye chahiye
+wala wali wale waale tha thi raha rahi rahe hua hui hue huwe huye gaya gayi gaye uska uski uske unka unki unke iska iski
+iske yeh ye woh wo saare sabhi koi kuch abhi pehle baad liye hum mujhe aap apne kripya jaankari jankari chori chor gaadi
+gadi aaropi mulzim thana thane zila jila shikayat giraftar giraftaar dhokha thagi hadsa lapata gayab mahina mahine din
+hafte saal kab tak mere meri mera bhejna bhejo bhej jo aaye aaya aayi inme unme isme usme pichhle pichle dena dedo
+vivaran byora""".split())
 
 
 def detect_language(text: str) -> str:
@@ -29,7 +44,7 @@ def detect_language(text: str) -> str:
     return "en"
 
 
-# ---------------------------------------------------------------- Hinglish -> English search terms
+# ---------------------------------------------------------------- Hinglish -> English search terms (document search)
 _EXPAND = {
     "chori": "theft stolen burglary", "chor": "thief theft", "churaya": "stolen", "gaadi": "vehicle car",
     "gadi": "vehicle car", "bike": "motorcycle two-wheeler", "dhokha": "fraud cheating", "dhokhadhadi": "fraud",
@@ -41,7 +56,8 @@ _EXPAND = {
     "mahila": "woman", "ladki": "woman girl", "aadmi": "man", "naam": "name", "pita": "father", "baap": "father",
     "janam": "birth date of birth", "pata": "address", "sthiti": "status", "jaanch": "investigation",
     "gawah": "witness", "saboot": "evidence", "zevar": "jewellery", "gehne": "jewellery", "nakli": "fake",
-    "kyc": "kyc fraud call", "upi": "upi payment fraud", "naukri": "job offer", "chain": "chain snatching",
+    "farzi": "fake", "kyc": "kyc fraud call", "upi": "upi payment fraud", "naukri": "job offer",
+    "chain": "chain snatching",
 }
 
 
@@ -50,151 +66,220 @@ def expand_terms(text: str) -> str:
     return " ".join(dict.fromkeys(extra))
 
 
+# words that point back at the case or person of an earlier turn
+_REFERS_RE = re.compile(
+    r"\b(uska|uski|uske|usne|usko|use|iska|iski|iske|isne|isko|unka|unki|unke|unhone|unhe|inka|inki|inke|inhone|isme|ismein|"
+    r"usme|usmein|inme|inmein|unme|unmein|he|she|his|her|him|hers|it|its|they|them|their|these|those|same|"
+    r"(?:this|that|the same|is|iss|us|usi|isi) (?:case|fir|person|accused|complaint|report|incident|mamle|maamle|"
+    r"vehicle|gaadi|gadi|aadmi|vyakti|aaropi))\b|^\s*(?:aur|and|what about|how about|phir)\b|"
+    r"(?:^|\s)(?:उसका|उसकी|उसके|उसने|उसे|इसका|इसकी|इसके|इसने|इसे|उनका|उनकी|उनके|इनका|इनकी|इनके|इसमें|उसमें|"
+    r"इस मामले|इस केस|उस मामले|और)(?=\s|$)", re.I)
+# short questions that only name a detail ("father ka naam?", "vehicle number kya hai?")
+_DETAIL_RE = re.compile(r"\b(father|pita|address|pata|age|umar|phone|mobile|vehicle number|gaadi number|status|sthiti|recover(?:y|ed)?|"
+                        r"witness(?:es)?|gawah|accused|aaropi|amount|rashi|next date|io|investigating officer)\b|"
+                        r"पिता|पता|उम्र|गवाह|आरोपी|बरामद|स्थिति", re.I)
+
+
+# "explain more", "in short", "ab Hindi mein batao": about the previous answer
+_CONTINUE_RE = re.compile(r"^\W*(?:please |ab |now |thoda |aur )?(?:explain|elaborate|continue|shorter|translate|summari[sz]e|samjhao|"
+                          r"detail (?:mein|me)|(?:in )?(?:more |full )?details?|(?:in )?(?:short|hindi|english)|"
+                          r"why|kyon|kyun|hindi (?:mein|me)|english (?:mein|me)|विस्तार|हिंदी में|अंग्रेजी में)\b.{0,25}$", re.I)
+
+
+def refers_back(question: str) -> bool:
+    """Does this question need the earlier conversation to make sense?"""
+    if FIR_RE.search(question) or VEHICLE_RE.search(question):
+        return False
+    if _REFERS_RE.search(question):
+        return True
+    if _CONTINUE_RE.search(question):
+        return True
+    return len(question.split()) <= 5 and bool(_DETAIL_RE.search(question))
+
+
 def retrieval_query(question: str, history: list[dict]) -> str:
-    """Standalone search text: short follow-ups borrow the previous question; Hinglish gets English terms."""
+    """Standalone search text. Only a question that refers back ("uska father kaun hai?") borrows the last
+    question that stood on its own, even several turns back; a new topic is searched by itself."""
     q = question.strip()
-    prev_user = next((m["content"] for m in reversed(history) if m["role"] == "user"), "")
-    if prev_user and len(q.split()) <= 12:
-        q = f"{prev_user} {q}"
+    if history and refers_back(q):
+        users = [m["content"] for m in history if m["role"] == "user"]
+        if users:
+            topic = next((u for u in reversed(users) if not refers_back(u)), users[-1])
+            q = f"{topic} {q}"
     return f"{q} {expand_terms(q)}".strip()
 
 
-# ---------------------------------------------------------------- filters
-OFFENCE_SYNONYMS = [  # (words in the question, SQL ILIKE patterns on offence, label)
-    (r"chori|theft|stolen|churai|churaya|chor\b|चोरी", ["%theft%", "%burglary%", "%snatching%", "%robbery%"], "theft"),
-    (r"burglary|sendh|सेंध", ["%burglary%"], "burglary"),
-    (r"snatch|chain", ["%snatching%"], "chain snatching"),
-    (r"robbery|loot|लूट", ["%robbery%"], "robbery"),
-    (r"accident|hadsa|durghatna|collision|दुर्घटना|हादसा", ["%accident%", "%hit and run%", "%collision%"], "accident"),
-    (r"hit and run|hit-and-run", ["%hit and run%"], "hit and run"),
-    (r"fraud|dhokha|dhokhadhadi|thagi|scam|cheat|धोखाधड़ी|ठगी", ["%fraud%", "%cheating%", "%kyc%", "%fake%", "%sim swap%"], "fraud"),
-    (r"\bupi\b", ["%upi%"], "UPI fraud"),
-    (r"\bkyc\b", ["%kyc%"], "fake KYC call"),
-    (r"\bjob\b|naukri", ["%job%"], "fake job offer"),
-    (r"sextortion", ["%sextortion%"], "sextortion"),
-    (r"missing|lapata|gayab|\bgum\b|गुम|लापता", ["%missing%"], "missing"),
-    (r"drunk|sharab|nashe|नशे|शराब", ["%drunk%"], "drunk driving"),
-    (r"assault|marpeet|maarpeet|मारपीट", ["%assault%"], "assault"),
-    (r"overload", ["%overload%"], "overloading"),
-    (r"rash driving", ["%rash%"], "rash driving"),
-]
-STATUS_SYNONYMS = [
-    (r"pending|lambit|लंबित|under investigation|jaanch chal", ["%pending%", "%under investigation%"], "pending / under investigation"),
-    (r"\bclosed\b|band ho|बंद", ["%closed%"], "closed"),
-    (r"charge.?sheet|chalan|आरोप पत्र", ["%charge%"], "charge-sheeted"),
-    (r"arrest|giraftar|giraftaar|गिरफ्तार", ["%arrest%"], "accused arrested"),
-    (r"\bcourt\b|adalat|अदालत", ["%court%"], "pending in court"),
-]
-HINDI_DISTRICTS = {"भोपाल": "Bhopal", "इंदौर": "Indore", "जबलपुर": "Jabalpur", "कटनी": "Katni", "उज्जैन": "Ujjain",
-                   "देवास": "Dewas", "धार": "Dhar", "सीहोर": "Sehore", "रायसेन": "Raisen", "विदिशा": "Vidisha",
-                   "नरसिंहपुर": "Narsinghpur", "सिवनी": "Seoni", "ग्वालियर": "Gwalior", "सागर": "Sagar"}
-MONTHS = {m: i for i, names in enumerate([
-    ["january", "jan", "janvari", "जनवरी"], ["february", "feb", "farvari", "फरवरी"], ["march", "mar", "मार्च"],
-    ["april", "apr", "अप्रैल"], ["may", "मई"], ["june", "jun", "जून"], ["july", "jul", "जुलाई"],
-    ["august", "aug", "agast", "अगस्त"], ["september", "sep", "sept", "सितंबर"], ["october", "oct", "अक्टूबर"],
-    ["november", "nov", "नवंबर"], ["december", "dec", "दिसंबर"]], start=1) for m in names}
-FIR_RE = re.compile(r"\b\d{1,5}/(?:19|20)\d{2}\b")
-VEHICLE_RE = re.compile(r"\b[A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{3,4}\b", re.I)
-
-
-@dataclass
-class Filters:
-    districts: list = field(default_factory=list)
-    offence_patterns: list = field(default_factory=list)
-    offence_label: str = ""
-    status_patterns: list = field(default_factory=list)
-    status_label: str = ""
-    year: int | None = None
-    month: int | None = None
-    fir: str | None = None
-    vehicle: str | None = None
-
-    def any(self) -> bool:
-        return bool(self.districts or self.offence_patterns or self.status_patterns or self.year or self.month
-                    or self.fir or self.vehicle)
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, d: dict | None) -> "Filters":
-        d = d or {}
-        f = cls()
-        f.districts = [str(x)[:60] for x in (d.get("districts") or [])][:10]
-        f.offence_patterns = [str(x)[:60] for x in (d.get("offence_patterns") or [])][:10]
-        f.status_patterns = [str(x)[:60] for x in (d.get("status_patterns") or [])][:10]
-        f.offence_label = str(d.get("offence_label") or "")[:80]
-        f.status_label = str(d.get("status_label") or "")[:80]
-        f.year = int(d["year"]) if str(d.get("year") or "").isdigit() else None
-        f.month = int(d["month"]) if str(d.get("month") or "").isdigit() and 1 <= int(d["month"]) <= 12 else None
-        f.fir = str(d["fir"])[:20] if d.get("fir") else None
-        f.vehicle = str(d["vehicle"])[:20] if d.get("vehicle") else None
-        return f
-
-
-def extract_filters(question: str, vocab: dict) -> Filters:
-    """vocab = {'districts': [...], 'offences': [...]} of values present in the user's scope."""
-    f = Filters()
-    q = question
-    low = q.lower()
-    m = FIR_RE.search(q)
-    if m:
-        f.fir = m.group(0)
-        low = low.replace(m.group(0), " ")
-    m = VEHICLE_RE.search(q)
-    if m:
-        f.vehicle = re.sub(r"\s+", "", m.group(0)).upper()
-    for d in vocab.get("districts", []):
-        if d and re.search(rf"\b{re.escape(d.lower())}\b", low):
-            f.districts.append(d)
-    for hi, en in HINDI_DISTRICTS.items():
-        if hi in q and en not in f.districts:
-            f.districts.append(en)
-    # exact offence names first (e.g. "vehicle missing", "drunk driving"), then synonyms
-    exact = [o for o in vocab.get("offences", []) if o and len(o) > 3 and o.lower() in low]
-    if exact:
-        f.offence_patterns = [o.lower() for o in exact]
-        f.offence_label = ", ".join(exact)
-    else:
-        for pat, likes, label in OFFENCE_SYNONYMS:
-            if re.search(pat, low):
-                f.offence_patterns, f.offence_label = likes, label
-                break
-    for pat, likes, label in STATUS_SYNONYMS:
-        if re.search(pat, low):
-            f.status_patterns, f.status_label = likes, label
-            break
-    m = re.search(r"\b(19|20)\d{2}\b", low)
-    if m:
-        f.year = int(m.group(0))
-    for word in re.findall(r"[a-zA-Z]+|[ऀ-ॿ]+", low):
-        if word in MONTHS:
-            if word == "may" and not re.search(r"\b(in|of|during)\s+may\b|\bmay\s+(19|20)\d{2}", low):
-                continue  # "may" is usually the English verb
-            f.month = MONTHS[word]
-            break
-    return f
-
-
 # ---------------------------------------------------------------- intent
-COUNT_RE = re.compile(r"\b(how many|count|number of|total|statistics|stats|kitne|kitni|kitna|ginti|sankhya)\b|"
-                      r"कितने|कितनी|संख्या|कुल", re.I)
-LIST_RE = re.compile(r"\b(list|show (me )?(all|every|the list)|all (the )?(cases|firs|records|complaints|accidents)|"
-                     r"every case|sabhi|saare|sare|sab|tamam|poori|puri|which cases|kaun ?se cases|konse cases)\b|"
-                     r"सभी|सारे|सूची|कौन से", re.I)
-CASE_NOUN_RE = re.compile(r"\b(cases?|firs?|records?|complaints?|mamle|maamle|mamla|shikayat(en)?|accidents?|"
-                          r"incidents?|register)\b|मामल|केस|शिकायत|दुर्घटना", re.I)
-SHOW_RE = re.compile(r"\b(show|display|give|find|dikhao|dikhaiye|batao|bataiye|bhejo|nikalo|chahiye)\b|दिखा|बता", re.I)
+LIST_RE = re.compile(r"\b(list|show (me )?(all|every|the list)|all (the )?(cases|firs|records|complaints|accidents|calls)|"
+                     r"every case|sabhi|saare|sare|sab|tamam|poori|puri|which (cases|complaints|firs|calls|ones)|"
+                     r"kaun ?kaun ?se|kon ?kon ?se|kaun ?se|kon ?se|kaunse|konse|kaun si|kon si|suchi|soochi)\b|"
+                     r"सभी|सारे|सूची|कौन से|कौन-कौन|कौन कौन", re.I)
+CASE_NOUN_RE = re.compile(r"\b(cases?|firs?|records?|complaints?|mamle|maamle|mamla|mamlon|shikayat(en|ein|on)?|"
+                          r"accidents?|incidents?|register|calls?|frauds?|thefts?|ghatna(yen|en|on)?|vardaat|"
+                          r"vaardat|reports?|entries|entry)\b|मामल|केस|शिकायत|दुर्घटना|घटना|वारदात|प्रकरण", re.I)
+SHOW_RE = re.compile(r"\b(show|display|give|find|send|share|get|fetch|tell|provide|details?|dikhao|dikha|"
+                     r"dikhaiye|batao|bata|bataiye|batayein|bhejo|bhejna|bhej|bhejiye|nikalo|chahiye|dedo|dena|"
+                     r"vivaran|byora|byaura|jaankari|jankari)\b|दिखा|बता|भेज|चाहिए|विवरण|ब्योरा|जानकारी", re.I)
+QA_HINT_RE = re.compile(r"\b(how to|how do|how should|procedure|process|sop|guidelines?|rules?|niyam|kya karna|"
+                        r"kaise|steps?|why|kyon|kyun|kyu|explain|samjha\w*|meaning|matlab|modus operandi|tarika|"
+                        r"summary of|summari[sz]e|saransh|kya likha|what does|policy|circular|aadesh|section|dhara|"
+                        r"punish\w*|saza|penalty|fine|law|kanoon|define|definition|advice|suggest\w*|should|recommend\w*)\b|"
+                        r"कैसे|क्यों|प्रक्रिया|नियम|सारांश|धारा|सज़ा|सजा|कानून|क़ानून", re.I)
+LIMIT_RE = re.compile(r"\b(?:top|latest|recent|newest|first|pehle|naye|last)\s+(\d{1,3})\b"
+                      rf"(?!\s*(?:{'|'.join(_UNITS.values())}))", re.I)
 
 
-def detect_intent(question: str, filters: Filters) -> str:
+def row_limit(question: str, default: int = 25) -> int:
+    m = LIMIT_RE.search(question)
+    return max(1, min(int(m.group(1)), 100)) if m else default
+
+
+# greetings and questions about the assistant itself: answered at once, no search
+GREETING_RE = re.compile(
+    r"^\W*(?:(?:hi+|hello+|hey+|namaste|namaskar|pranam|good (?:morning|afternoon|evening)|jai hind|ram ram|kaise ho|"
+    r"kaise hain|kya haal|how are you|sir|ji|aap|bhai|नमस्ते|नमस्कार|जय हिंद|जय हिन्द|कैसे हो|कैसे हैं|आप)\W*)+$", re.I)
+THANKS_RE = re.compile(r"^\W*(?:(?:thanks?|thank you|thank u|thnx|thx|dhanyavaad|dhanyawad|shukriya|bahut|very much|so much|"
+                       r"a lot|ok|okay|okey|theek hai|thik hai|accha|acha|achha|great|good|nice|bye|got it|samajh gaya|"
+                       r"sir|ji|धन्यवाद|शुक्रिया|ठीक है|बहुत|अच्छा)\W*)+$", re.I)
+ABOUT_RE = re.compile(r"\b(who are you|what can you do|what do you do|how can you help|how do i use|what is this (app|system)|"
+                      r"(aap|tum) kaun ho|(aap|tum) kaun hain|(aap|tum) kya kar sakt\w+|kya kya kar sakt\w+|kaise use kar\w+)\b|"
+                      r"आप कौन|आप क्या कर सकते|क्या क्या कर सकते", re.I)
+DRAFT_RE = re.compile(r"^\W*(?:please |kindly |mujhe |ek )?(?:draft|write|prepare|compose|likho|likh do)\b|"
+                      r"\b(draft|write|prepare|compose|likho|likh do|likh kar|bana do|banao|taiyar karo)\b.{0,60}"
+                      r"\b(letter|notice|application|email|mail|memo|note|summary|report|patra|prarthana)\b|"
+                      r"\b(letter|notice|application|email|memo|patra)\b.{0,60}\b(draft|write|likho|likh do|banao|bana do|taiyar)\b|"
+                      r"(पत्र|नोटिस|आवेदन|ईमेल).{0,60}(लिखो|लिखें|लिखिए|बनाओ|बनाएं|तैयार)", re.I)
+# a question about who / when / where / why: needs reading, not a table
+ASK_RE = re.compile(r"\b(who|whom|whose|when|where|why|what|kisne|kiska|kiski|kiske|kab|kahan|kahaan|kyon|kyun|kyu|"
+                    r"kaun (hai|hain|tha|the|thi)|kya (hua|hai|tha|mila|kiya))\b|"
+                    r"किसने|किसका|किसकी|कब|कहाँ|कहां|कौन (है|हैं|था|थे)|क्या (हुआ|है|था|मिला)", re.I)
+COMPARE_RE = re.compile(r"\b(compare|comparison|versus|vs|tulna|which (district|year|month|offence|crime|station)|"
+                        r"(kis|kaun ?se|kaun ?sa|konse|kon ?sa) (district|zile?|jile?|saal|apradh|offence)|"
+                        r"sabse (zyada|jyada|adhik|kam)|most|highest|lowest|trend)\b|तुलना|किस जिले|किस ज़िले|सबसे (ज्यादा|ज़्यादा|अधिक|कम)",
+                        re.I)
+
+
+def chat_kind(question: str) -> str | None:
+    """'greeting', 'thanks' or 'about' for small talk, else None."""
+    if GREETING_RE.match(question):
+        return "greeting"
+    if THANKS_RE.match(question):
+        return "thanks"
+    if ABOUT_RE.search(question):
+        return "about"
+    return None
+
+
+def detect_intent(question: str, filters: Filters, followup: bool = False) -> str:
     q = question
-    if filters.fir and not COUNT_RE.search(q) and not LIST_RE.search(q):
-        return "qa"                      # one specific FIR: read the documents
-    if COUNT_RE.search(q) and (CASE_NOUN_RE.search(q) or filters.any()):
+    has_count, has_list = bool(COUNT_RE.search(q)), bool(LIST_RE.search(q))
+    noun, show, qa_hint = bool(CASE_NOUN_RE.search(q)), bool(SHOW_RE.search(q)), bool(QA_HINT_RE.search(q))
+    narrow = filters.record_filters()
+    if chat_kind(q):
+        return "chat"
+    if DRAFT_RE.search(q):
+        return "draft"                          # "Draft a letter to the bank about FIR 318/2025"
+    if filters.fir or filters.vehicle:          # one specific case: read the documents
+        if has_count and noun and not filters.fir:
+            return "count"
+        return "list" if has_list and not filters.fir else "qa"
+    if filters.measure:
+        return "count"                          # "total amount lost in UPI fraud"
+    if COMPARE_RE.search(q) and (noun or narrow) and not qa_hint:
+        return "count"                          # "which district has more fraud, Indore or Bhopal?"
+    if has_count and (noun or narrow or followup) and not (qa_hint and not noun):
         return "count"
-    if LIST_RE.search(q) and CASE_NOUN_RE.search(q):
+    if qa_hint and not has_list:
+        return "qa"                             # "cyber fraud complaint ka SOP kya hai?"
+    if has_list and (noun or narrow or followup):
         return "list"
-    if CASE_NOUN_RE.search(q) and SHOW_RE.search(q) and filters.any():
+    if show and noun and (narrow or followup) and not re.search(r"\b(who|whom|why|kisne|kyon|kyun)\b", q, re.I):
+        return "list"                           # "Ujjain ke fake KYC call ki details bhejo"
+    if ASK_RE.search(q):
+        return "qa"                             # "Who stole the jewellery in the Arera Colony burglary?"
+    if filters.offence_patterns or filters.status_patterns or filters.date_from or filters.has_amount():
+        return "list"                           # "Indore UPI fraud last 2 months"
+    if (filters.districts or filters.person or filters.station or filters.has_time()) and noun:
         return "list"
     return "qa"
+
+
+# ---------------------------------------------------------------- follow-up questions
+FOLLOW_RE = re.compile(r"\b(inme|inmein|inmen|unme|unmein|unmen|isme|usme|inke|unke|inka|unka|inki|unki|inhe|unhe|"
+                       r"these|those|them|they|same|wahi|vahi|usi|isi|baaki|baki|remaining|also|bhi)\b|"
+                       r"^\s*(aur|and|or|what about|how about|ab|phir|toh)\b|इनमें|उनमें|इनके|उनके|\bभी\b",
+                       re.I)
+RESET_RE = re.compile(r"\b(sabhi|saare|sare|all (the )?(cases|records|complaints)|mere (department|vibhag)|"
+                      r"poore (department|vibhag)|new question|naya sawal)\b|सभी|सारे", re.I)
+
+
+def is_followup(question: str, own: Filters, has_history: bool) -> bool:
+    if not has_history or own.fir or own.vehicle:
+        return False
+    if FOLLOW_RE.search(question):
+        return True
+    if RESET_RE.search(question):
+        return False
+    if chat_kind(question) or DRAFT_RE.search(question):
+        return False
+    short = len(question.split()) <= 9
+    asks_cases = bool(CASE_NOUN_RE.search(question) or LIST_RE.search(question) or COUNT_RE.search(question)
+                      or SHOW_RE.search(question))
+    return short and asks_cases and not own.record_filters()
+
+
+def merge_followup(current: Filters, previous: Filters) -> Filters:
+    """Fill the filter groups the new question did not mention from the previous question's filters."""
+    if not current.districts and previous.districts:
+        current.districts, current.not_districts = list(previous.districts), previous.not_districts
+        current.inherited.append("district")
+    if not current.offence_patterns and previous.offence_patterns:
+        current.offence_patterns, current.offence_label = list(previous.offence_patterns), previous.offence_label
+        current.not_offence = previous.not_offence
+        current.inherited.append("offence")
+    if not current.status_patterns and previous.status_patterns:
+        current.status_patterns, current.status_label = list(previous.status_patterns), previous.status_label
+        current.not_status = previous.not_status
+        current.inherited.append("status")
+    if not current.person and previous.person:
+        current.person = list(previous.person)
+        current.inherited.append("person")
+    if not current.station and previous.station:
+        current.station = previous.station
+        current.inherited.append("station")
+    if not current.has_amount() and previous.has_amount():
+        current.amount_min, current.amount_max = previous.amount_min, previous.amount_max
+        current.inherited.append("amount")
+    if not current.has_time() and previous.has_time():
+        for key in ("year", "month", "date_from", "date_to", "period", "anchored_on"):
+            setattr(current, key, getattr(previous, key))
+        current.inherited.append("time")
+    return current
+
+
+def previous_filters(history: list[dict], vocab: dict, anchor: date | None) -> Filters | None:
+    """Filters in force for the previous turn. Assistant messages store the filters they actually used
+    (including ones inherited earlier), so follow-ups can chain: "aur Indore?" -> "inme pending?" -> ...
+    Older messages without stored filters fall back to reading the earlier question's text."""
+    for m in reversed(history[-8:]):
+        if m.get("role") == "assistant" and isinstance(m.get("filters"), dict):
+            f = Filters.from_dict(m["filters"])
+            if f.record_filters():
+                return f
+        elif m.get("role") == "user":
+            f = extract_filters(m["content"], vocab, anchor)
+            if f.record_filters():
+                return f
+    return None
+
+
+def understand(question: str, history: list[dict], vocab: dict, anchor: date | None = None) -> dict:
+    """Language, filters (with follow-up context), intent and row limit for one question."""
+    own = extract_filters(question, vocab, anchor)
+    filters, followup = own, False
+    if is_followup(question, own, bool(history)):
+        prev = previous_filters(history, vocab, anchor)
+        if prev is not None:
+            filters, followup = merge_followup(own, prev), True
+    return {"language": detect_language(question), "filters": filters, "followup": followup,
+            "intent": detect_intent(question, filters, followup), "limit": row_limit(question)}

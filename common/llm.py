@@ -15,7 +15,7 @@ import time
 
 import requests
 
-from . import config
+from . import config, errors
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
@@ -254,7 +254,7 @@ def warm_up() -> None:
                   "Answers will be slower. Update Ollama (https://ollama.com/download); a /no_think hint is used "
                   "meanwhile.", flush=True)
     except Exception as exc:
-        print(f"[startup] LLM warm-up failed: {exc}", flush=True)
+        errors.report("startup", exc, f"loading {config.LLM_MODEL}")
 
 
 def status() -> dict:

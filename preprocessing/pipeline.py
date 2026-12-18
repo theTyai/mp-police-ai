@@ -18,7 +18,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from common import config, storage
+from common import config, errors, storage
 from common import llm as ollama_client
 from common.db import owner_conn, vec_literal
 
@@ -115,7 +115,7 @@ def _prepare(path_str: str, title: str = ""):
                 "ocr": sum(1 for s in sections if s.ocr),
                 "pages": max([s.page_no or 0 for s in sections] + [len(sections)])}
     except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc).splitlines()[0][:250] if str(exc) else ''}"}
+        return {"ok": False, "error": errors.short(exc)}
 
 
 def main() -> None:
@@ -201,9 +201,9 @@ def main() -> None:
             known_hashes.add(scope)
             todo.append((e, path, digest, owner_id, rec))
         except Exception as exc:
-            rec.update(status="failed", error=str(exc))
+            rec.update(status="failed", error=errors.short(exc))
             report["files"].append(rec)
-            print(f"  ! {e['filename']}: {exc}")
+            print(f"  ! {e['filename']}: {rec['error']}")
     total_mb = sum(p.stat().st_size for _, p, _, _, _ in todo) / 2**20
     print(f"\n{len(todo)} file(s) to ingest ({total_mb:,.0f} MB), {skipped} already ingested. "
           f"Extraction/OCR workers: {args.workers}, upload threads: {args.uploads}\n", flush=True)
@@ -248,7 +248,7 @@ def main() -> None:
             try:
                 vectors = ollama_client.embed([c["content"] for c in prep["chunks"]], batch_size=32)
             except Exception as exc:
-                rec.update(status="failed", error=f"embedding: {exc}")
+                rec.update(status="failed", error=f"embedding: {errors.short(exc)}")
                 report["files"].append(rec)
                 done += 1
                 print(f"  [{done}/{len(todo)}] ! {e['filename']}: {rec['error']}", flush=True)
@@ -311,7 +311,7 @@ def _finish(fut, rec, report, done, total):
         print(f"  [{done}/{total}] {rec['filename']}: {rec['chunks']} chunk(s), {rec['ocr_sections']} OCR, "
               f"{rec['mb']} MB", flush=True)
     except Exception as exc:
-        rec.update(status="failed", error=f"upload/save: {str(exc).splitlines()[0][:250]}")
+        rec.update(status="failed", error=f"upload/save: {errors.short(exc)}")
         print(f"  [{done}/{total}] ! {rec['filename']}: {rec['error']}", flush=True)
     report["files"].append(rec)
 

@@ -6,8 +6,9 @@ No database or model is needed.
 import unittest
 from datetime import date
 
-from backend.retrieval.query_router import (Filters, detect_language, extract_filters, resolve_period, row_limit,
-                                            understand)
+from backend.retrieval.filters import Filters, extract_filters
+from backend.retrieval.periods import resolve_period
+from backend.retrieval.query_router import detect_language, row_limit, understand
 
 VOCAB = {"districts": ["Indore", "Ujjain", "Dewas", "Dhar"],
          "offences": ["Fake KYC call", "UPI fraud", "Fake job offer", "Sextortion", "SIM swap",

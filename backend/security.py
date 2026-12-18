@@ -10,7 +10,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 
-from fastapi import Header, HTTPException
+from fastapi import Depends, Header, HTTPException
 
 from common import config
 from common.db import anon_conn
@@ -168,7 +168,10 @@ def current_token(authorization: str | None = Header(default=None)) -> str:
     return _bearer(authorization)
 
 
-def require_content_reader(user: CurrentUser) -> None:
-    """System admins manage the platform but cannot read document content."""
+def content_reader(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+    """Route dependency: the signed-in user, refused (403) if their role cannot read content (system admins
+    manage the platform but cannot read it). Use `user: CurrentUser = Depends(content_reader)` on every route
+    that returns case or document content."""
     if not user.can_read_content:
         raise HTTPException(status_code=403, detail="Your role cannot read document content")
+    return user

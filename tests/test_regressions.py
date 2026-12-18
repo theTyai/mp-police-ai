@@ -7,7 +7,8 @@ from backend import audit, security
 from backend.ai import answer, validator
 from backend.http_files import attachment
 from backend.retrieval import hybrid_search, records
-from backend.retrieval.query_router import Filters, chat_kind, extract_filters, refers_back, retrieval_query, understand
+from backend.retrieval.filters import Filters, extract_filters
+from backend.retrieval.query_router import chat_kind, refers_back, retrieval_query, understand
 from backend.security import CurrentUser
 from common import config, llm
 from preprocessing.chunking import chunk_sections

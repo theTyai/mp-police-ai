@@ -10,11 +10,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from common import config, llm
+from common import config, errors, llm
 
 config.drop_admin_credentials()      # the API only ever needs the restricted runtime role
 
 from .api import admin, analytics, auth, chat, documents, records  # noqa: E402
+from .retrieval import query_router  # noqa: E402
 
 app = FastAPI(title="MP Police Sahayak (prototype)", docs_url=None, redoc_url=None, openapi_url=None)
 for module in (auth, chat, documents, records, analytics, admin):
@@ -52,8 +53,18 @@ def startup_checks():
     if config.DEMO_PASSWORD in config.PUBLISHED_PASSWORDS:
         print("[startup] WARNING: the accounts may still use the password printed in the public README. "
               "Run scripts\\2c_change_passwords.bat.")
+    _check_question_router()
     print(f"[startup] loading {config.LLM_MODEL} in the background ...", flush=True)
     threading.Thread(target=llm.warm_up, daemon=True).start()
+
+
+def _check_question_router():
+    """Route one sample question (no database, no model), so a broken router shows now, not at the first question."""
+    try:
+        query_router.understand("Bhopal mein pichhle 2 mahine ke pending chori cases kitne hain?", [], {})
+        print("[startup] question router OK")
+    except Exception as exc:
+        errors.report("startup", exc, "routing a sample question (chat will fail until this is fixed)")
 
 
 # ---------- hardening ----------
@@ -76,7 +87,7 @@ async def security_headers(request: Request, call_next):
 
 @app.exception_handler(Exception)
 async def generic_error(request: Request, exc: Exception):
-    print(f"[api] error on {request.url.path}: {type(exc).__name__}: {exc}")
+    errors.report("api", exc, f"answering {request.method} {request.url.path}")
     return JSONResponse(status_code=500, content={"detail": "Internal error"})
 
 

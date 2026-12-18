@@ -1,16 +1,21 @@
 """Streamed chat answers (Server-Sent Events): meta -> sources -> token... -> done (or error).
 
+Steps, in order (the step name is printed with any error):
+  loading the conversation -> understanding the question -> writing the records answer  (list / count)
+                                                         -> searching the documents -> generating the answer  (qa)
+  -> checking citations and saving the answer
+
 Database connections are short: one to load/save, none while the model is generating.
 """
 import json
 import time
 
-from common import llm
+from common import errors, llm
 from common.db import user_conn
 
 from backend import audit
 from backend.ai import answer, validator
-from backend.retrieval import hybrid_search, query_router
+from backend.retrieval import query_router
 from backend.security import CurrentUser
 
 from .store import _uuid, redact_lost_access
@@ -59,7 +64,19 @@ def _load_conversation(user: CurrentUser, cid: str | None, message: str, regener
 
 
 def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bool = False):
+    """Yield the answer as SSE events. If any step fails, the console gets the full report (common.errors) and
+    the officer gets one short message naming the step, never internals."""
+    progress = {"step": "starting"}
+    try:
+        yield from _answer(user, conv_id, message, regenerate, progress)
+    except Exception as exc:
+        errors.report("chat", exc, progress["step"])
+        yield sse("error", {"message": f"Something went wrong while {progress['step']}. Please try again."})
+
+
+def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bool, progress: dict):
     t0 = time.perf_counter()
+    progress["step"] = "loading the conversation"
     loaded = _load_conversation(user, _uuid(conv_id), message.strip(), regenerate)
     if loaded is None:
         yield sse("error", {"message": "Conversation not found."})
@@ -67,6 +84,7 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
     cid, title, history, message, user_msg_id = loaded
 
     # 1. route the question (with the conversation for follow-ups): list / count -> exact records; qa -> documents
+    progress["step"] = "understanding the question"
     plan = answer.route(user, message, history)
     lang, intent = plan["language"], plan["intent"]
     yield sse("meta", {"conversation_id": cid, "title": title, "language": lang, "intent": intent,
@@ -80,14 +98,15 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
             yield sse("token", {"t": text})
         elif plan["records"] is not None:
             # 2a. exact answer from SQL over all matching case records
+            progress["step"] = "writing the records answer"
             yield sse("sources", {"evidence": [], "records": records_info,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
             text, citations, warnings = answer.structured_answer(plan)
             yield sse("token", {"t": text})
         else:
             # 2b. permission-filtered hybrid document search, then the local LLM
-            hits = hybrid_search.search(user, query_router.retrieval_query(message, history), mode="hybrid")
-            messages, hits = answer.qa_messages(message, history, hits, lang, intent) if hits else ([], [])
+            progress["step"] = "searching the documents"
+            messages, hits = answer.find_passages(user, message, history, lang, intent)
             yield sse("sources", {"evidence": validator.evidence_list(hits), "records": None,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
             if not hits:
@@ -95,6 +114,7 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                 warnings = ["No permitted document matched the question; the model was not called."]
                 yield sse("token", {"t": text})
             else:
+                progress["step"] = "generating the answer with the local model"
                 for kind, value in llm.chat_stream(messages):
                     if kind == "token":
                         text += value
@@ -106,10 +126,12 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                 warnings += llm.output_warnings(llm_stats)
         finished = True
     except llm.OllamaError as exc:
+        errors.report("chat", exc, progress["step"])
         yield sse("error", {"message": f"Local model error: {exc}"})
         warnings.append(f"Model error: {exc}")
     finally:
         # 3. validate citations and save (also when the officer pressed Stop)
+        progress["step"] = "checking citations and saving the answer"
         if not finished and text:
             warnings.append("Generation was stopped before the answer was complete.")
         if plan["records"] is not None or intent == "chat":
@@ -121,16 +143,9 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
         timing = {"total_seconds": round(time.perf_counter() - t0, 2)}
         msg_id = None
         if cleaned:
-            with user_conn(user.user_id) as conn:
-                msg_id = conn.execute(
-                    "INSERT INTO messages (conv_id, user_id, role, content, language, citations, evidence, "
-                    "warnings, stats) VALUES (%s,%s,'assistant',%s,%s,%s,%s,%s,%s) RETURNING msg_id",
-                    (cid, user.user_id, cleaned, lang, json.dumps(citations, ensure_ascii=False),
-                     json.dumps(validator.evidence_list(hits), ensure_ascii=False),
-                     json.dumps(warnings, ensure_ascii=False),
-                     json.dumps({"llm": llm_stats, "timing": timing, "intent": intent, "records": records_info,
-                                 "filters": plan["filters"].to_dict(), "followup": plan["followup"], "scope": user.departments},
-                                ensure_ascii=False, default=str))).fetchone()["msg_id"]
+            msg_id = _save_answer(user, cid, cleaned, lang, citations, hits, warnings, {
+                "llm": llm_stats, "timing": timing, "intent": intent, "records": records_info,
+                "filters": plan["filters"].to_dict(), "followup": plan["followup"], "scope": user.departments})
         audit.log(user.user_id, user.username, "chat", {
             "conversation_id": cid, "question": message[:500], "language": lang, "intent": intent,
             "regenerate": regenerate, "evidence_doc_ids": sorted({h["doc_id"] for h in hits}),
@@ -142,3 +157,15 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
         yield sse("done", {"msg_id": msg_id, "answer": cleaned, "citations": citations, "warnings": warnings,
                            "llm": llm_stats, "timing": timing, "language": lang, "intent": intent,
                            "records": records_info, "conversation_id": cid})
+
+
+def _save_answer(user: CurrentUser, cid: str, text: str, lang: str, citations: list, hits: list, warnings: list,
+                 stats: dict) -> int:
+    with user_conn(user.user_id) as conn:
+        return conn.execute(
+            "INSERT INTO messages (conv_id, user_id, role, content, language, citations, evidence, "
+            "warnings, stats) VALUES (%s,%s,'assistant',%s,%s,%s,%s,%s,%s) RETURNING msg_id",
+            (cid, user.user_id, text, lang, json.dumps(citations, ensure_ascii=False),
+             json.dumps(validator.evidence_list(hits), ensure_ascii=False),
+             json.dumps(warnings, ensure_ascii=False),
+             json.dumps(stats, ensure_ascii=False, default=str))).fetchone()["msg_id"]

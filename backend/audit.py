@@ -3,6 +3,7 @@ import json
 
 from fastapi import HTTPException
 
+from common import errors
 from common.db import user_conn
 
 
@@ -17,7 +18,7 @@ def log(user_id: int | None, username: str | None, action: str, detail: dict | N
                 (user_id, username, action, json.dumps(detail or {}, ensure_ascii=False, default=str)),
             )
     except Exception as exc:
-        print(f"[audit] FAILED to write audit record: {exc}")
+        errors.report("audit", exc, f"writing the '{action}' audit record")
         if required:
             raise HTTPException(status_code=503, detail="The audit log is not available, so this was not allowed. "
                                                         "Please try again in a minute.")

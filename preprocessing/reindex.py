@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import llm, storage
+from common import errors, llm, storage
 from common.db import vec_literal
 
 from .chunking import chunk_sections, header
@@ -79,7 +79,7 @@ def main() -> None:
                 print(f"  [{i}/{len(docs)}] {doc['filename']}: {n} passage(s)", flush=True)
         except Exception as exc:
             failed.append(doc["filename"])
-            print(f"  [{i}/{len(docs)}] ! {doc['filename']}: {(str(exc).splitlines() or ['error'])[0][:200]}", flush=True)
+            print(f"  [{i}/{len(docs)}] ! {doc['filename']}: {errors.short(exc)}", flush=True)
     print(f"Done in {(time.perf_counter() - t0) / 60:.1f} min. Failed: {len(failed)}")
     if failed:
         print("  Run this again to retry the failed ones; their old passages are still searchable.")

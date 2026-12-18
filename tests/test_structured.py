@@ -2,7 +2,7 @@
 import unittest
 
 from backend.ai import structured
-from backend.retrieval.query_router import Filters
+from backend.retrieval.filters import Filters
 
 ROWS = [{"fir_no": "136/2025", "case_date": "03-09-2025", "police_station": "Vijay Nagar", "district": "Ujjain",
          "offence": "Fake KYC call", "person": "Sana Tiwari", "amount": 834000, "status": "Pending in court",
