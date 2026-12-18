@@ -103,13 +103,13 @@ def db_call(fn, attempts: int = 3):
             time.sleep(wait)
 
 
-def _prepare(path_str: str):
+def _prepare(path_str: str, title: str = ""):
     """Worker process: extract (+OCR) and chunk one file. Runs in parallel across CPU cores."""
     import os
     os.environ.setdefault("OMP_THREAD_LIMIT", "1")  # one thread per Tesseract when several run in parallel
     try:
         sections = extract(Path(path_str))
-        chunks = chunk_sections(sections)
+        chunks = chunk_sections(sections, title)
         records = records_from_file(Path(path_str))   # structured rows for Excel/CSV case registers
         return {"ok": True, "chunks": chunks, "records": records, "sections": len(sections),
                 "ocr": sum(1 for s in sections if s.ocr),
@@ -156,7 +156,8 @@ def main() -> None:
             print("Reset: all documents and chunks deleted.")
         users = {r["username"]: r["user_id"] for r in conn.execute("SELECT user_id, username FROM users")}
         depts = {r["department_id"] for r in conn.execute("SELECT department_id FROM departments")}
-        known = {r["sha256"] for r in conn.execute("SELECT sha256 FROM documents")}
+        known = {(r["sha256"], r["department_id"], r["visibility"], r["owner_id"]) for r in conn.execute(
+            "SELECT sha256, department_id, visibility, owner_id FROM documents")}
         return users, depts, known
 
     users, depts, known_hashes = db_call(prepare_db)
@@ -190,12 +191,14 @@ def main() -> None:
             if problem:
                 raise ValueError(f"rejected: {problem}")
             digest = sha256(path)
-            if digest in known_hashes:
+            # the same file may be registered once per department (or private owner)
+            scope = (digest, e["department_id"], e["visibility"], owner_id)
+            if scope in known_hashes:
                 skipped += 1
                 rec["status"] = "duplicate - already ingested"
                 report["files"].append(rec)
                 continue
-            known_hashes.add(digest)
+            known_hashes.add(scope)
             todo.append((e, path, digest, owner_id, rec))
         except Exception as exc:
             rec.update(status="failed", error=str(exc))
@@ -211,8 +214,8 @@ def main() -> None:
         def save(conn):
             row = conn.execute(
                 "INSERT INTO documents (filename, title, department_id, visibility, owner_id, file_type, "
-                "sha256, storage_path, page_count, chunk_count) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) "
-                "ON CONFLICT (sha256) DO NOTHING RETURNING doc_id",
+                "sha256, storage_path, page_count, chunk_count, index_version) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,2) "
+                "ON CONFLICT DO NOTHING RETURNING doc_id",
                 (e["filename"], e.get("title") or e["filename"], e["department_id"], e["visibility"], owner_id,
                  path.suffix.lower().lstrip("."), digest, stored_ref, prep["pages"], len(prep["chunks"]))).fetchone()
             if not row:
@@ -232,7 +235,7 @@ def main() -> None:
     done = 0
     pending = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool, ThreadPoolExecutor(max_workers=args.uploads) as up:
-        futures = [pool.submit(_prepare, str(path)) for _, path, _, _, _ in todo]
+        futures = [pool.submit(_prepare, str(path), e.get("title") or e["filename"]) for e, path, _, _, _ in todo]
         for (e, path, digest, owner_id, rec), fut in zip(todo, futures):
             t0 = time.perf_counter()
             prep = fut.result()

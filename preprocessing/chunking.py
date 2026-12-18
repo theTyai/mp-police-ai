@@ -33,7 +33,9 @@ def split_text(text: str, size: int | None = None, overlap: int | None = None) -
             u = u[size - overlap:]
         if len(current) + len(u) + 1 > size and current:
             chunks.append(current.strip())
-            current = current[-overlap:] + " " + u if overlap else u
+            tail = current[-overlap:] if overlap else ""
+            tail = tail[tail.find(" ") + 1:] if " " in tail else tail      # start the overlap at a whole word
+            current = f"{tail} {u}" if tail else u
         else:
             current = f"{current}\n{u}" if current else u
     if current.strip():
@@ -41,11 +43,26 @@ def split_text(text: str, size: int | None = None, overlap: int | None = None) -
     return chunks
 
 
-def chunk_sections(sections: list[Section]) -> list[dict]:
+_FIR = re.compile(r"\b\d{1,5}/(?:19|20)\d{2}\b")
+MAX_WHOLE = 4000
+
+
+def header(title: str, text: str) -> str:
+    """One line put on top of every passage, so page 5 of a report still says which report and which FIR it is.
+    The FIR number is added only when the document is clearly about one case."""
+    firs = list(dict.fromkeys(_FIR.findall(text)))
+    title = re.sub(r"\s+", " ", (title or "").strip())[:150]
+    fir = f" | FIR {firs[0]}" if len(firs) == 1 and firs[0] not in title else ""
+    return f"[Document: {title}{fir}]\n" if title else ""
+
+
+def chunk_sections(sections: list[Section], title: str = "") -> list[dict]:
+    head = header(title, "\n".join(s.text for s in sections))
     out = []
     for s in sections:
-        for piece in split_text(s.text):
-            out.append({"content": piece, "location": s.location, "page_no": s.page_no})
+        pieces = [_normalise(s.text)] if s.whole and len(s.text) <= MAX_WHOLE else split_text(s.text)
+        for piece in pieces:
+            out.append({"content": head + piece, "location": s.location, "page_no": s.page_no})
     for i, c in enumerate(out):
         c["chunk_index"] = i
     return out

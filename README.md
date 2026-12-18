@@ -94,14 +94,16 @@ flowchart TD
     SQL --> S["Answer built from the numbers<br/>table + breakdowns + [R] badge + CSV<br/>(no AI involved)"]
     I -- "specific case / document<br/>'aaropi kaun hai', 'SOP kya hai'" --> H["Hybrid search over chunks<br/>exact IDs + keywords + meaning vectors<br/>(permission-filtered, top 6)"]
     H --> L["Local Qwen writes the answer<br/>only from those passages, cites [1]..[6]"]
-    L --> VAL["Citation check<br/>removes citations to unknown sources"]
+    L --> VAL["Answer check<br/>removes unknown citations, flags numbers<br/>and names the source does not contain"]
     S --> OUT["Streamed to the chat<br/>saved with filters for follow-ups"]
     VAL --> OUT
 ```
 
 The router understands districts, offences, status, periods ("last 2 mahine", "is saal", "since July 2025"),
-FIR and vehicle numbers, and follow-ups ("bata do kaun kaun se complaints aaye", "inme se pending kitne?",
-"aur Indore mein?") that reuse the previous question's filters.
+FIR and vehicle numbers, person names (also in Hindi), police stations, amounts ("5 lakh se zyada"), "not"
+("band nahi hue", "Bhopal ke alawa"), and follow-ups ("bata do kaun kaun se complaints aaye", "inme se pending kitne?",
+"aur Indore mein?") that reuse the previous question's filters. Words it could not use are listed with the answer, so a
+count never silently ignores part of a question.
 
 ### Where permissions are enforced
 
@@ -162,7 +164,8 @@ mp_police_ai/
 | 1c | `1c_install_hindi_ocr.bat` | downloads Hindi OCR data into `tessdata\` (no admin needed) |
 | 0 | `0_check_prereqs.bat` | checks packages, Tesseract + Hindi, Ollama + models, database (TLS) + pgvector, storage |
 | 2 | `2_setup_database.bat` | creates roles, tables, RLS policies, demo users (**re-running deletes everything**) |
-| 2b | `2b_upgrade_database.bat` | upgrades an existing database (chat, case records, indexes) and fills case records from ingested spreadsheets; **keeps all data** |
+| 2b | `2b_upgrade_database.bat` | upgrades an existing database (chat, case records, indexes, security), fills case records from ingested spreadsheets and improves the search index (Ollama must be running); **keeps all data** |
+| 2c | `2c_change_passwords.bat` | gives the accounts a new password, updates `.env`, signs everyone out; **keeps all data** |
 | 3 | `3_make_sample_data.bat` | 18 synthetic documents + 155 case-database rows |
 | 3b | `3b_make_bulk_data.bat` | optional: about **1 GB** of synthetic documents |
 | 4 | `4_ingest.bat` | ingests the sample documents (re-runs skip finished files) |
@@ -177,7 +180,8 @@ mp_police_ai/
 **Already have data from an earlier version?** Run `2b_upgrade_database.bat`, then `5_start_api.bat`.
 
 ### Demo users
-Password = `DEMO_PASSWORD` in `.env` (default `Demo@2026`).
+Password = `DEMO_PASSWORD` in `.env`. Step 1b generates one; change it any time with `scripts\2c_change_passwords.bat`
+(no data is lost). The old published default is no longer accepted by the setup.
 
 | User | Sees |
 |---|---|
@@ -215,7 +219,7 @@ All settings live in `.env` (created by `1b_configure_env.bat` from `.env.exampl
 | Setting | Default | Meaning |
 |---|---|---|
 | `LLM_MODEL` | `qwen3.5:4b` | the local answer model |
-| `LLM_NUM_CTX` / `LLM_MAX_TOKENS` | 4096 / 700 | model memory window / longest answer |
+| `LLM_NUM_CTX` / `LLM_MAX_TOKENS` | 8192 / 1000 | model memory window / longest answer |
 | `LLM_MAX_CONCURRENT` | 1 | questions answered at once; others queue |
 | `RELATIVE_DATES_FROM` | `latest_record` | "last 2 months" counts back from the newest record (synthetic data ends in 2025); use `today` with live data |
 | `VECTOR_INDEX` | `exact` | `hnsw` after `python -m tools.optimize_db --vector-index` (large corpora) |

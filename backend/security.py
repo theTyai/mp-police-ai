@@ -6,6 +6,7 @@ session token. Nothing in a request body can widen it.
 import hashlib
 import hmac
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -17,7 +18,11 @@ from common.db import anon_conn
 PBKDF2_ITERATIONS = 200_000
 MAX_FAILED = 5
 LOCK_SECONDS = 300
-_failed: dict[str, list[float]] = {}   # username -> timestamps of recent failures
+MAX_FAILED_ADDRESS = 30                # all usernames together, from one computer
+# (username, address) and (None, address) -> times of recent failures. Counting per computer means a stranger
+# typing wrong passwords elsewhere cannot lock an officer out.
+_failed: dict[tuple, list[float]] = {}
+_failed_lock = threading.Lock()
 
 
 def hash_password(password: str) -> str:
@@ -54,19 +59,39 @@ class CurrentUser:
         return self.role in ("department_user", "principal")
 
 
-def is_locked(username: str) -> bool:
+def _recent(key: tuple, now: float) -> list[float]:
+    recent = [t for t in _failed.get(key, []) if now - t < LOCK_SECONDS]
+    if recent:
+        _failed[key] = recent
+    else:
+        _failed.pop(key, None)
+    return recent
+
+
+def is_locked(username: str, address: str = "") -> bool:
     now = time.time()
-    recent = [t for t in _failed.get(username, []) if now - t < LOCK_SECONDS]
-    _failed[username] = recent
-    return len(recent) >= MAX_FAILED
+    with _failed_lock:
+        return (len(_recent((username.lower(), address), now)) >= MAX_FAILED
+                or len(_recent((None, address), now)) >= MAX_FAILED_ADDRESS)
 
 
-def record_failure(username: str) -> None:
-    _failed.setdefault(username, []).append(time.time())
+def record_failure(username: str, address: str = "") -> None:
+    now = time.time()
+    with _failed_lock:
+        if len(_failed) > 10_000:             # made-up usernames must not fill the memory
+            for key in list(_failed):
+                _recent(key, now)
+        for key in ((username.lower(), address), (None, address)):
+            _failed.setdefault(key, []).append(now)
 
 
-def clear_failures(username: str) -> None:
-    _failed.pop(username, None)
+def clear_failures(username: str, address: str = "") -> None:
+    with _failed_lock:
+        _failed.pop((username.lower(), address), None)
+
+
+# checked when the username does not exist, so both cases take equally long and usernames cannot be guessed by timing
+_DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 
 def login(username: str, password: str) -> tuple[str, CurrentUser] | None:
@@ -76,8 +101,10 @@ def login(username: str, password: str) -> tuple[str, CurrentUser] | None:
             "FROM users WHERE username = %s",
             (username,),
         ).fetchone()
-        if not row or not row["active"] or not verify_password(password, row["password_hash"]):
+        valid = verify_password(password, row["password_hash"] if row else _DUMMY_HASH)
+        if not row or not row["active"] or not valid:
             return None
+        conn.execute("DELETE FROM sessions WHERE expires_at < now()")
         token = secrets.token_urlsafe(32)
         conn.execute(
             "INSERT INTO sessions (token_hash, user_id, expires_at) "

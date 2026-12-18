@@ -39,7 +39,7 @@ def export(body: ExportIn, user: CurrentUser = Depends(current_user)):
     """All matching rows as CSV. Filters can only narrow the result; scope always comes from the session."""
     require_content_reader(user)
     n, text = records.export_csv(user, Filters.from_dict(body.filters))
-    audit.log(user.user_id, user.username, "records_export", {"rows": n, "filters": body.filters})
+    audit.log(user.user_id, user.username, "records_export", {"rows": n, "filters": body.filters}, required=True)
     name = f"case_records_{datetime.now():%Y%m%d_%H%M}.csv"
     return Response(content="﻿" + text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})

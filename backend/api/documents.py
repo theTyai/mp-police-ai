@@ -11,6 +11,7 @@ from common.db import user_conn
 
 from backend import audit
 from backend.ai import answer
+from backend.http_files import attachment
 from backend.retrieval import hybrid_search
 from backend.security import CurrentUser, current_user, require_content_reader
 
@@ -49,10 +50,11 @@ def get_file(doc_id: int, user: CurrentUser = Depends(current_user)):
     data = storage.read(doc["storage_path"])
     if data is None:
         raise HTTPException(status_code=404, detail="Not found")
-    audit.log(user.user_id, user.username, "file_download", {"doc_id": doc_id, "filename": doc["filename"]})
+    audit.log(user.user_id, user.username, "file_download", {"doc_id": doc_id, "filename": doc["filename"]},
+              required=True)
     media = mimetypes.guess_type(doc["filename"])[0] or "application/octet-stream"
     return StreamingResponse(io.BytesIO(data), media_type=media,
-                             headers={"Content-Disposition": f'attachment; filename="{doc["filename"]}"'})
+                             headers=attachment(doc["filename"]))
 
 
 @router.post("/search")

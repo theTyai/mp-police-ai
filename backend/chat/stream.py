@@ -13,7 +13,7 @@ from backend.ai import answer, validator
 from backend.retrieval import hybrid_search, query_router
 from backend.security import CurrentUser
 
-from .store import _uuid
+from .store import _uuid, redact_lost_access
 
 TITLE_LEN = 60
 
@@ -34,8 +34,9 @@ def _load_conversation(user: CurrentUser, cid: str | None, message: str, regener
             title = message[:TITLE_LEN] + ("..." if len(message) > TITLE_LEN else "")
             cid = str(conn.execute("INSERT INTO conversations (user_id, title) VALUES (%s, %s) RETURNING conv_id",
                                    (user.user_id, title)).fetchone()["conv_id"])
-        rows = conn.execute("SELECT msg_id, role, content, stats FROM messages WHERE conv_id = %s "
+        rows = conn.execute("SELECT msg_id, role, content, stats, citations, evidence FROM messages WHERE conv_id = %s "
                             "ORDER BY msg_id DESC LIMIT 12", (cid,)).fetchall()[::-1]
+        rows = redact_lost_access(conn, user, rows)      # nothing the officer may no longer see reaches the model
         # assistant messages remember the filters they used, so follow-up questions can build on them
         history = [{"msg_id": r["msg_id"], "role": r["role"], "content": r["content"],
                     "filters": (r["stats"] or {}).get("filters") if isinstance(r["stats"], dict) else None}
@@ -74,7 +75,10 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
     hits, records_info, llm_stats, warnings = [], answer.records_summary(plan), None, []
     text, finished, citations = "", False, []
     try:
-        if plan["records"] is not None:
+        if intent == "chat":
+            text = answer.chat_answer(message, lang)
+            yield sse("token", {"t": text})
+        elif plan["records"] is not None:
             # 2a. exact answer from SQL over all matching case records
             yield sse("sources", {"evidence": [], "records": records_info,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
@@ -83,6 +87,7 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
         else:
             # 2b. permission-filtered hybrid document search, then the local LLM
             hits = hybrid_search.search(user, query_router.retrieval_query(message, history), mode="hybrid")
+            messages, hits = answer.qa_messages(message, history, hits, lang, intent) if hits else ([], [])
             yield sse("sources", {"evidence": validator.evidence_list(hits), "records": None,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
             if not hits:
@@ -90,7 +95,7 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                 warnings = ["No permitted document matched the question; the model was not called."]
                 yield sse("token", {"t": text})
             else:
-                for kind, value in llm.chat_stream(answer.qa_messages(message, history, hits, lang)):
+                for kind, value in llm.chat_stream(messages):
                     if kind == "token":
                         text += value
                         yield sse("token", {"t": value})
@@ -107,10 +112,11 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
         # 3. validate citations and save (also when the officer pressed Stop)
         if not finished and text:
             warnings.append("Generation was stopped before the answer was complete.")
-        if plan["records"] is not None:
+        if plan["records"] is not None or intent == "chat":
             cleaned, citations, more = text, (citations if finished else []), []
         else:
-            cleaned, citations, more = validator.validate(text, hits) if text else ("", [], [])
+            cleaned, citations, more = (validator.validate(text, hits, question=message) if text
+                                        else ("", [], []))
         warnings += more
         timing = {"total_seconds": round(time.perf_counter() - t0, 2)}
         msg_id = None
@@ -123,14 +129,14 @@ def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenera
                      json.dumps(validator.evidence_list(hits), ensure_ascii=False),
                      json.dumps(warnings, ensure_ascii=False),
                      json.dumps({"llm": llm_stats, "timing": timing, "intent": intent, "records": records_info,
-                                 "filters": plan["filters"].to_dict(), "followup": plan["followup"]},
+                                 "filters": plan["filters"].to_dict(), "followup": plan["followup"], "scope": user.departments},
                                 ensure_ascii=False, default=str))).fetchone()["msg_id"]
         audit.log(user.user_id, user.username, "chat", {
             "conversation_id": cid, "question": message[:500], "language": lang, "intent": intent,
             "regenerate": regenerate, "evidence_doc_ids": sorted({h["doc_id"] for h in hits}),
             "records_total": records_info["total"] if records_info else None,
             "filters": records_info["filters_text"] if records_info else None,
-            "cited": [f'{c["filename"]} {c["location"]}' for c in citations], "warnings": warnings,
+            "cited_doc_ids": sorted({c["doc_id"] for c in citations if c.get("doc_id")}), "warnings": warnings,
             "completed": finished})
     if finished:
         yield sse("done", {"msg_id": msg_id, "answer": cleaned, "citations": citations, "warnings": warnings,

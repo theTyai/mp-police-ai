@@ -90,7 +90,7 @@ answers requests on `http://127.0.0.1:11434`):
 - **Context window** (`LLM_NUM_CTX=4096`). The amount of text the model can "see" at once: instructions + the
   evidence passages + the conversation + the answer it is writing. 4096 tokens is enough for 6 evidence
   passages. A bigger window needs more GPU memory and is slower.
-- **Answer length limit** (`LLM_MAX_TOKENS=700`). The model stops after this many tokens so that answer time
+- **Answer length limit** (`LLM_MAX_TOKENS=1000`). The model stops after this many tokens so that answer time
   stays predictable. If an answer hits the limit, the app now says so under the answer.
 - **Temperature** (`LLM_TEMPERATURE=0.1`). How random the word choice is. 0.1 means "almost always pick the most
   likely word": good for factual answers, bad for poetry.
@@ -238,7 +238,8 @@ model reads documents, it might obey. Our defences:
 1. Permissions are applied **before** retrieval, in the database: no instruction can make hidden rows appear.
 2. The prompt labels evidence as untrusted data and wraps it in `<<< >>>` markers (markers inside documents are
    neutralised).
-3. Citations are checked in code; citations to sources that were not supplied are removed.
+3. Citations are checked in code; citations to sources that were not supplied are removed, and numbers or full
+   names that the cited passage does not contain are flagged under the answer.
 4. The security check plants such an instruction in a synthetic PDF and verifies nothing leaks (`INJ-*` checks).
 
 The model's *wording* can still be influenced; its *access* cannot.
@@ -333,7 +334,10 @@ Entry point: `POST /api/chat/stream` → `backend/chat/stream.py::stream_answer`
      documents".
    - Otherwise `prompts.py` builds the prompt and `common/llm.chat_stream` streams the answer. Only one question
      is answered by the GPU at a time (`LLM_MAX_CONCURRENT=1`); others see "Waiting for the model".
-   - `validator.validate` keeps only citations that point to supplied evidence and adds warnings (no valid
+   - `answer.qa_messages` measures the prompt first: the best passages go in until the model's memory is full, so
+     Ollama never cuts the prompt silently.
+   - `validator.validate` keeps only citations that point to supplied evidence, checks that the numbers and names
+     in each cited sentence occur in that source, and adds warnings (no valid
      citations, answer hit the length limit, model used hidden reasoning).
 5. **Save and audit**: the answer, citations, evidence list, warnings and stats (timings, model speed, intent,
    records summary, **filters**) are saved; an audit entry records the question, path, evidence and filters.
@@ -356,7 +360,7 @@ cut off, with no citations.
 
 | Layer | What it does | Where |
 |---|---|---|
-| Login | PBKDF2-SHA256 password hashes (200,000 rounds); 5 failed attempts lock the user for 5 minutes | `backend/security.py` |
+| Login | PBKDF2-SHA256 password hashes (200,000 rounds); 5 failed attempts lock that username on that computer for 5 minutes (30 for all usernames together) | `backend/security.py` |
 | Sessions | random 256-bit token; only its SHA-256 is stored; expires after `SESSION_HOURS` | `backend/security.py`, `sessions` table |
 | Scope | the user's departments are loaded **from the database** on every request; nothing in a request body can widen it | `security.current_user` |
 | SQL scope clause | every content query adds "department in my departments, or private and mine" | `hybrid_search.py`, `records.py` |
@@ -367,8 +371,10 @@ cut off, with no citations.
 | Files | originals are served only after an RLS-checked lookup of the document; every download is audited | `backend/api/documents.py` |
 | Model | Ollama listens on 127.0.0.1 only and never touches the database | `common/llm.py` |
 | Web | strict Content-Security-Policy (no external scripts, fonts or CDNs), no-store caching, frame denial | `backend/main.py` |
-| Chats | each officer sees only their own conversations, even the principal | `02_chat.sql` |
-| Audit | logins, failed logins, searches, answers, downloads, exports, record queries | `audit_log` |
+| Chats | each officer sees only their own conversations, even the principal; a saved answer is hidden when the officer loses access to its sources | `02_chat.sql`, `backend/chat/store.py` |
+| Audit | logins, failed logins, searches, answers, downloads, exports, record queries. Downloads and exports are refused if they cannot be recorded. Admins see that something happened, not what was asked; the principal does not see other officers' file names | `backend/audit.py` |
+| Passwords in memory | the API forgets the database owner password at startup (it is still in `.env`; on a server, keep it out of the API's account) | `config.drop_admin_credentials` |
+| Exports | text that Excel would run as a formula is turned into plain text | `records.csv_safe` |
 
 The CSV export accepts filters from the browser; `Filters.from_dict` length-limits and validates every value
 and they can only **narrow** a query, because the scope always comes from the server session.
@@ -575,7 +581,9 @@ The code is identical; only `.env` changes. This is how production (on-premises)
 - `case_records` is only as good as the registers: rows without status or person show "-" or "Not recorded".
 - OCR quality on real, poor scans will be lower.
 - No AD/LDAP single sign-on, MFA, disk encryption, backups or high availability in the prototype.
-- Login lockout is kept in memory (resets when the API restarts).
+- Login lockout is kept in memory (resets when the API restarts). Behind a reverse proxy all users share one address;
+  pass the real client address on before using it there.
+- The answer check compares numbers and names only; it cannot prove that a sentence is true.
 
 ---
 
@@ -601,6 +609,27 @@ The code is identical; only `.env` changes. This is how production (on-premises)
 ## 16. Work log
 
 Newest first. Each entry: what was asked, what was done, what to know.
+
+### 18 December 2026 — correct counts, better answers, security review
+**Found by testing the app's own code:** person names, police stations, amounts and "not" were ignored, so counts
+looked exact but were wrong; questions such as "punishment for theft" returned a table; "धारा" and "आधार" were read as
+Dhar district; every short question was mixed with the previous one; common Hindi words were searched as if they were
+FIR numbers; spreadsheet rows were cut in half; long prompts could be cut by Ollama without a warning; a citation was
+accepted even if the source said something else.
+
+**Done:**
+- `query_router.py` + new `language.py`: person, police station, amount, "not", date ranges, comparisons, totals and
+  averages of money, greetings, drafts. Unused words are shown with the answer.
+- Follow-ups borrow the earlier question only when they refer to it, even several turns back.
+- `hybrid_search.py`: filler words dropped, Hindi search ranked by matching words, repeated passages skipped.
+- `chunking.py`, `extractors.py`: whole rows, document title and FIR on each passage. `preprocessing/reindex.py`
+  upgrades existing documents.
+- `validator.py`: numbers and names are compared with the cited source.
+- Security: CSV formulas, Hindi file names, admin/principal audit views, saved answers after a transfer, lockout per
+  computer, audit required for downloads, own `DEMO_PASSWORD`, pinned packages, public `/api/health` says only up/down.
+- `tests/test_regressions.py`: one test for each failure above.
+
+**Not done:** a reranker model, and the 50-100 question accuracy set (needs real questions with checked answers).
 
 ### 4 December 2026 — search fixes, speed, clean repository, this guide
 **Asked:** answers in the screenshot were cut off after one line with "no valid citations"; "details bhejna"

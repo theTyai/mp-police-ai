@@ -1,5 +1,5 @@
 """Sign-in, sign-out, current user and health."""
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from common import config, llm
@@ -21,31 +21,41 @@ def user_dict(u: CurrentUser) -> dict:
             "role": u.role, "departments": u.departments, "can_read_content": u.can_read_content}
 
 
-@router.get("/health")
-def health():
-    db_ok = True
+def _database_ok() -> bool:
     try:
         with anon_conn() as conn:
             conn.execute("SELECT 1")
+        return True
     except Exception:
-        db_ok = False
-    return {"database": db_ok, "db_mode": config.DB_MODE, "db_location": config.DB_LOCATION,
+        return False
+
+
+@router.get("/health")
+def health():
+    """Public: only whether the service is up, nothing about where or on what it runs."""
+    return {"database": _database_ok()}
+
+
+@router.get("/status")
+def status(user: CurrentUser = Depends(current_user)):
+    return {"database": _database_ok(), "db_mode": config.DB_MODE, "db_location": config.DB_LOCATION,
             "storage_mode": config.STORAGE_MODE, "storage_location": config.STORAGE_LOCATION,
             "ollama": llm.health(), "llm_model": config.LLM_MODEL, "embed_model": config.EMBED_MODEL,
             "llm": llm.status(), "vector_index": config.VECTOR_INDEX}
 
 
 @router.post("/auth/login")
-def login(body: LoginIn):
-    if security.is_locked(body.username):
+def login(body: LoginIn, request: Request):
+    address = request.client.host if request.client else "unknown"
+    if security.is_locked(body.username, address):
         audit.log(None, body.username, "login_locked")
         raise HTTPException(status_code=429, detail="Too many failed attempts. Try again later.")
     result = security.login(body.username, body.password)
     if not result:
-        security.record_failure(body.username)
+        security.record_failure(body.username, address)
         audit.log(None, body.username, "login_failed")
         raise HTTPException(status_code=401, detail="Invalid username or password")
-    security.clear_failures(body.username)
+    security.clear_failures(body.username, address)
     token, user = result
     audit.log(user.user_id, user.username, "login")
     return {"token": token, "user": user_dict(user)}

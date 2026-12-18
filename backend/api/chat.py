@@ -30,7 +30,7 @@ class FeedbackIn(BaseModel):
 @router.post("/chat/stream")
 def chat_stream(body: ChatIn, user: CurrentUser = Depends(current_user)):
     require_content_reader(user)
-    print(f"[chat] {user.username}: {body.message[:80]!r}{' (regenerate)' if body.regenerate else ''}", flush=True)
+    print(f"[chat] question from {user.username}{' (regenerate)' if body.regenerate else ''}", flush=True)
 
     def gen():
         try:
@@ -95,7 +95,7 @@ def message_report(msg_id: int, user: CurrentUser = Depends(current_user)):
     report_id, data = reports.answer_report(user, item)
     audit.log(user.user_id, user.username, "report_export",
               {"report_id": report_id, "msg_id": msg_id,
-               "cited_doc_ids": sorted({c["doc_id"] for c in item["citations"] if c.get("doc_id")})})
+               "cited_doc_ids": sorted({c["doc_id"] for c in item["citations"] if c.get("doc_id")})}, required=True)
     return StreamingResponse(
         io.BytesIO(data), media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         headers={"Content-Disposition": f'attachment; filename="{report_id}.docx"'})

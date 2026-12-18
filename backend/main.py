@@ -12,7 +12,9 @@ from fastapi.staticfiles import StaticFiles
 
 from common import config, llm
 
-from .api import admin, analytics, auth, chat, documents, records
+config.drop_admin_credentials()      # the API only ever needs the restricted runtime role
+
+from .api import admin, analytics, auth, chat, documents, records  # noqa: E402
 
 app = FastAPI(title="MP Police Sahayak (prototype)", docs_url=None, redoc_url=None, openapi_url=None)
 for module in (auth, chat, documents, records, analytics, admin):
@@ -47,6 +49,9 @@ def startup_checks():
             print("          FIX: check your internet connection and run scripts\\0_check_prereqs.bat.")
         print("=" * 78 + "\n")
         raise SystemExit(1)
+    if config.DEMO_PASSWORD in config.PUBLISHED_PASSWORDS:
+        print("[startup] WARNING: the accounts may still use the password printed in the public README. "
+              "Run scripts\\2c_change_passwords.bat.")
     print(f"[startup] loading {config.LLM_MODEL} in the background ...", flush=True)
     threading.Thread(target=llm.warm_up, daemon=True).start()
 

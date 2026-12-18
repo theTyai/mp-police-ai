@@ -164,7 +164,7 @@
 
   async function loadHealth() {
     try {
-      const h = await (await fetch("/api/health")).json();
+      const h = await api("/api/status");
       S.health = h;
       $("#model-badge").textContent = `${h.llm_model} on this laptop`;
       const db = h.database ? "ok" : "bad", llm = h.ollama && h.ollama.ok ? "ok" : "bad";

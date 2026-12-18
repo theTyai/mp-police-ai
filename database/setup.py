@@ -63,7 +63,14 @@ def check_password(name: str, pw: str) -> None:
         fail(f"{name} in .env is too weak. Use: " + "; ".join(problems) + ".")
 
 
+def check_demo_password() -> None:
+    if config.DEMO_PASSWORD in config.PUBLISHED_PASSWORDS or len(config.DEMO_PASSWORD) < 10:
+        fail("Set your own DEMO_PASSWORD in .env (10 or more characters). The old default is printed in the public "
+             "README, so it is no longer accepted.")
+
+
 def main() -> None:
+    check_demo_password()
     neon = config.DB_MODE == "neon"
     print(f"Database mode: {config.DB_MODE.upper()} - {config.DB_LOCATION}")
     if config.DB_URL_NOTE:
@@ -154,7 +161,7 @@ def main() -> None:
                      "then run this script again.")
 
     with psycopg.connect(config.dsn(config.PG_OWNER_USER, config.PG_OWNER_PASSWORD)) as own:
-        for name in ("01_core.sql", "02_chat.sql", "03_records.sql", "04_performance.sql"):
+        for name in ("01_core.sql", "02_chat.sql", "03_records.sql", "04_performance.sql", "05_security.sql"):
             own.execute(load_schema(name))
         with own.cursor() as cur:
             cur.executemany("INSERT INTO departments VALUES (%s, %s)", DEPARTMENTS)

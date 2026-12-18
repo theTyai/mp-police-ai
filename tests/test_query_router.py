@@ -98,7 +98,7 @@ class Intent(unittest.TestCase):
         self.assertEqual(ask("FIR 145/2025 mein aaropi kaun hai?")["intent"], "qa")
         self.assertEqual(ask("cyber fraud complaint ka SOP kya hai?")["intent"], "qa")
         self.assertEqual(ask("What is the process for SIM swap complaints")["intent"], "qa")
-        self.assertEqual(ask("hello kaise ho")["intent"], "qa")
+        self.assertEqual(ask("hello kaise ho")["intent"], "chat")
 
 
 class FollowUps(unittest.TestCase):

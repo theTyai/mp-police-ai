@@ -103,8 +103,8 @@ OLLAMA_URL = get("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
 LLM_MODEL = get("LLM_MODEL", "qwen3.5:4b")
 EMBED_MODEL = get("EMBED_MODEL", "bge-m3")
 EMBED_DIM = int(get("EMBED_DIM", "1024"))
-LLM_NUM_CTX = int(get("LLM_NUM_CTX", "4096"))      # 4K fits 6 evidence chunks and keeps the KV cache in 6 GB VRAM
-LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "700"))  # cap answer length so generation time is predictable
+LLM_NUM_CTX = int(get("LLM_NUM_CTX", "8192"))      # instructions + history + passages + answer must all fit in this
+LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "1000"))  # cap answer length so generation time is predictable
 LLM_TIMEOUT = int(get("LLM_TIMEOUT", "240"))        # seconds before an answer is abandoned with a clear error
 LLM_KEEP_ALIVE = get("LLM_KEEP_ALIVE", "30m")       # keep the model loaded between questions
 LLM_TEMPERATURE = float(get("LLM_TEMPERATURE", "0.1"))
@@ -134,8 +134,18 @@ CHUNK_OVERLAP = int(get("CHUNK_OVERLAP", "200"))
 API_HOST = get("API_HOST", "127.0.0.1")
 API_PORT = int(get("API_PORT", "8000"))
 API_URL = get("API_URL", "http://127.0.0.1:8000").rstrip("/")
-DEMO_PASSWORD = get("DEMO_PASSWORD", "Demo@2026")
+DEMO_PASSWORD = get("DEMO_PASSWORD")
+PUBLISHED_PASSWORDS = ("", "Demo@2026")           # printed in old versions of the public README: never acceptable
 SESSION_HOURS = int(get("SESSION_HOURS", "8"))
+
+
+def drop_admin_credentials() -> None:
+    """Forget the owner and admin database passwords. The API calls this at startup: it only needs the restricted
+    runtime role, so a bug in the API cannot use a role that row-level security does not apply to."""
+    global PG_SUPERUSER_PASSWORD, PG_OWNER_PASSWORD, DATABASE_URL
+    PG_SUPERUSER_PASSWORD = PG_OWNER_PASSWORD = DATABASE_URL = ""
+    for key in ("PG_SUPERUSER_PASSWORD", "PG_OWNER_PASSWORD", "DATABASE_URL", "PGPASSWORD"):
+        os.environ.pop(key, None)
 
 
 def _q(value) -> str:

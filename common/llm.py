@@ -55,6 +55,24 @@ def embed_one(text: str) -> list[float]:
     return list(_embed_cached(text.strip()[:4000]))
 
 
+def estimate_tokens(text: str) -> int:
+    """Careful (slightly high) token estimate without the tokenizer: Qwen spends one token per digit and roughly
+    one token per 1.5 Hindi characters, against one per ~3.8 English letters."""
+    digits = sum(c.isdigit() for c in text)
+    other = sum(not c.isascii() and not c.isdigit() for c in text)
+    punct = sum(c.isascii() and not c.isalnum() and not c.isspace() for c in text)
+    plain = len(text) - digits - other - punct
+    return int(digits + other / 1.5 + punct / 1.5 + plain / 3.8) + 4
+
+
+def prompt_budget(max_tokens: int | None = None) -> int:
+    """Tokens available for the prompt once the answer has its share. Ollama silently cuts a longer prompt."""
+    limit = config.LLM_MAX_TOKENS if max_tokens is None else max_tokens
+    if _STATE["thinking_seen"]:
+        limit += 512
+    return max(800, config.LLM_NUM_CTX - limit - 128)
+
+
 def _payload(messages: list[dict], stream: bool, temperature: float | None, max_tokens: int | None) -> dict:
     limit = config.LLM_MAX_TOKENS if max_tokens is None else max_tokens
     if _STATE["thinking_seen"] and messages:
@@ -121,6 +139,9 @@ def output_warnings(stats: dict | None) -> list[str]:
     if stats.get("done_reason") == "length":
         out.append(f"The answer reached the length limit ({config.LLM_MAX_TOKENS} tokens) and may be cut short. "
                    "Ask a narrower question, or raise LLM_MAX_TOKENS in .env.")
+    if (stats.get("prompt_tokens") or 0) >= config.LLM_NUM_CTX - 16:
+        out.append("The question and its sources filled the model's memory, so some sources may have been cut. "
+                   "Ask a narrower question, or raise LLM_NUM_CTX in .env.")
     if stats.get("thinking_chars"):
         out.append("The model spent time on hidden reasoning, which slows answers. Update Ollama to the latest "
                    "version so the 'think: false' switch is respected; until then a /no_think hint is used.")

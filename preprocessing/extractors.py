@@ -21,6 +21,7 @@ class Section:
     location: str
     page_no: int | None = None
     ocr: bool = False
+    whole: bool = False      # table rows already packed to size: never cut again
 
 
 # ---------- OCR ----------
@@ -107,16 +108,27 @@ def extract_pptx(path: Path) -> list[Section]:
 
 
 def _table_sections(df, label: str) -> list[Section]:
+    """Pack whole rows into passages of about CHUNK_CHARS. A row is never cut, so a person, an amount and a status
+    that belong to one case always stay together, and the location names exactly the rows inside."""
     df = df.dropna(how="all").fillna("")
-    sections = []
-    cols = [str(c) for c in df.columns]
-    for start in range(0, len(df), ROWS_PER_SECTION):
-        part = df.iloc[start:start + ROWS_PER_SECTION]
-        lines = [f"Table {label}. Columns: {', '.join(cols)}"]
-        for _, row in part.iterrows():
-            lines.append("; ".join(f"{c}: {row[c]}" for c in df.columns if str(row[c]).strip()))
-        # +2: header row is row 1 in the spreadsheet
-        sections.append(Section("\n".join(lines), f"{label} rows {start + 2}-{start + len(part) + 1}"))
+    head = f"Table {label}"
+    sections, block, first, last, size = [], [], 0, 0, 0
+
+    def close():
+        if block:
+            sections.append(Section("\n".join([head, *block]), f"{label} rows {first}-{last}", whole=True))
+
+    for i, (_, row) in enumerate(df.iterrows()):
+        line = "; ".join(f"{c}: {row[c]}" for c in df.columns if str(row[c]).strip())
+        number = i + 2                        # the header is row 1 of the spreadsheet
+        if block and (size + len(line) > config.CHUNK_CHARS or len(block) >= ROWS_PER_SECTION):
+            close()
+            block, size = [], 0
+        if not block:
+            first = number
+        block.append(line)
+        last, size = number, size + len(line) + 1
+    close()
     return sections
 
 

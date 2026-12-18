@@ -1,18 +1,19 @@
 # MP Police Private AI - minimal prototype
+# Exact versions this project was tested with, so a new install cannot pull in a changed package.
 # Install with:  python -m pip install -r requirements.txt
-fastapi>=0.110
-uvicorn>=0.29
-pydantic>=2.6
-psycopg[binary]>=3.2
-psycopg-pool>=3.2
-boto3>=1.34
-requests>=2.31
-pandas>=2.1
-openpyxl>=3.1
-python-docx>=1.1
-python-pptx>=0.6.23
-pymupdf>=1.24
-pytesseract>=0.3.10
-pillow>=10.2
-reportlab>=4.1
-psutil>=5.9
+fastapi==0.165.1
+uvicorn==0.55.0
+pydantic==2.14.4
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+boto3==1.44.18
+requests==2.34.2
+pandas==3.1.2
+openpyxl==3.1.5
+python-docx==1.2.0
+python-pptx==1.0.2
+pymupdf==2.2
+pytesseract==0.3.13
+pillow==13.0.0
+reportlab==5.1.3
+psutil==7.2.2

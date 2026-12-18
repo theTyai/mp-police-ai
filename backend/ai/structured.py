@@ -12,6 +12,15 @@ MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "
 
 T = {
     "en": {
+        "person": "person", "station": "police station", "amount": "amount", "not": "not {x}",
+        "over": "at least {a}", "under": "at most {b}", "between": "{a} to {b}",
+        "sum": "Total recorded amount: **{s}** (from {k} of {n} cases that have an amount).",
+        "avg": "Average recorded amount: **{s}** per case (from {k} of {n} cases that have an amount).",
+        "no_money": "None of these records has an amount.",
+        "ignored": "**Please check:** I did not use these words of your question: {x}. The result above does not "
+                   "take them into account.",
+        "same_name": "*Different people can share a name. Check father's name and FIR before treating them as one person.*",
+        "try_docs": "To search inside documents instead, ask: \"Tell me about {x}\".",
         "district": "district", "offence": "offence", "status": "status", "year": "year", "month": "month",
         "time": "period", "fir": "FIR", "vehicle": "vehicle",
         "found": "I found **{n} {noun}** in your permitted records{f} [R].",
@@ -37,6 +46,14 @@ T = {
         "inherited": "*Filters carried over from your previous question: {x}.*",
     },
     "hinglish": {
+        "person": "vyakti", "station": "thana", "amount": "rashi", "not": "{x} ke alawa",
+        "over": "{a} ya zyada", "under": "{b} ya kam", "between": "{a} se {b}",
+        "sum": "Kul darj rashi: **{s}** ({n} mein se {k} cases mein rashi darj hai).",
+        "avg": "Ausat darj rashi: **{s}** prati case ({n} mein se {k} cases mein rashi darj hai).",
+        "no_money": "In records mein rashi darj nahi hai.",
+        "ignored": "**Dhyan dein:** aapke sawal ke ye shabd istemal nahi hue: {x}. Upar ka result inke bina hai.",
+        "same_name": "*Ek hi naam ke alag log ho sakte hain. Pita ka naam aur FIR zaroor milayein.*",
+        "try_docs": "Documents mein dhoondhne ke liye poochhein: \"{x} ke baare mein batao\".",
         "district": "zila", "offence": "apradh", "status": "sthiti", "year": "saal", "month": "mahina",
         "time": "samay", "fir": "FIR", "vehicle": "vehicle",
         "found": "Aapke permitted records mein{f} **{n} {noun}** mile [R].",
@@ -62,6 +79,14 @@ T = {
         "inherited": "*Pichhle sawal ke filter lagaye gaye: {x}.*",
     },
     "hi": {
+        "person": "व्यक्ति", "station": "थाना", "amount": "राशि", "not": "{x} के अलावा",
+        "over": "{a} या अधिक", "under": "{b} या कम", "between": "{a} से {b}",
+        "sum": "कुल दर्ज राशि: **{s}** ({n} में से {k} मामलों में राशि दर्ज है)।",
+        "avg": "औसत दर्ज राशि: **{s}** प्रति मामला ({n} में से {k} मामलों में राशि दर्ज है)।",
+        "no_money": "इन रिकॉर्ड में राशि दर्ज नहीं है।",
+        "ignored": "**ध्यान दें:** आपके सवाल के ये शब्द इस्तेमाल नहीं हुए: {x}। ऊपर का परिणाम इनके बिना है।",
+        "same_name": "*एक ही नाम के अलग-अलग लोग हो सकते हैं। पिता का नाम और एफआईआर ज़रूर मिलाएँ।*",
+        "try_docs": "दस्तावेज़ों में खोजने के लिए पूछें: \"{x} के बारे में बताओ\"।",
         "district": "जिला", "offence": "अपराध", "status": "स्थिति", "year": "वर्ष", "month": "माह",
         "time": "अवधि", "fir": "एफआईआर", "vehicle": "वाहन",
         "found": "आपके अनुमत रिकॉर्ड में{f} **{n} {noun}** मिले [R]।",
@@ -122,15 +147,29 @@ def describe_period(f: Filters, lang: str) -> str:
     return ""
 
 
+def person_name(f: Filters) -> str:
+    return " ".join(w.title() for w in f.person)
+
+
 def describe_filters(f: Filters, lang: str) -> str:
     t = T[lang]
     parts = []
+    neg = lambda on, text: t["not"].format(x=text) if on else text
+    if f.person:
+        parts.append(f"{t['person']}: {person_name(f)}")
     if f.districts:
-        parts.append(f"{t['district']}: {', '.join(f.districts)}")
+        parts.append(f"{t['district']}: {neg(f.not_districts, ', '.join(f.districts))}")
+    if f.station:
+        parts.append(f"{t['station']}: {f.station.title()}")
     if f.offence_label:
-        parts.append(f"{t['offence']}: {f.offence_label}")
+        parts.append(f"{t['offence']}: {neg(f.not_offence, f.offence_label)}")
     if f.status_label:
-        parts.append(f"{t['status']}: {f.status_label}")
+        parts.append(f"{t['status']}: {neg(f.not_status, f.status_label)}")
+    if f.has_amount():
+        a, b = _amount(f.amount_min), _amount(f.amount_max)
+        key = "between" if f.amount_min is not None and f.amount_max is not None else \
+            "over" if f.amount_min is not None else "under"
+        parts.append(f"{t['amount']}: {t[key].format(a=a, b=b)}")
     period = describe_period(f, lang)
     if period:
         parts.append(f"{t['time']}: {period}")
@@ -195,8 +234,14 @@ def _summary_line(t: dict, lang: str, key: str, rows: list[dict]) -> str:
     return _cap(t["by"].format(x=t[key]), lang) + ": " + ", ".join(f"{r['label']} {r['cases']:,}" for r in rows[:5])
 
 
+def _ignored(t: dict, f: Filters) -> list[str]:
+    return [t["ignored"].format(x=", ".join(f'"{w}"' for w in f.ignored))] if f.ignored else []
+
+
 def _notes(t: dict, f: Filters) -> list[str]:
     notes = []
+    if f.person:
+        notes.append(t["same_name"])
     if f.inherited:
         notes.append(t["inherited"].format(x=", ".join(t[g] for g in f.inherited)))
     if f.period and f.anchored_on and f.anchored_on != date.today().isoformat():
@@ -217,7 +262,9 @@ def build(lang: str, intent: str, result: dict, f: Filters, asked: Filters | Non
         parts = [t["none"].format(f=fdesc)]
         rel = result.get("relaxed")
         parts.append(t["relaxed"].format(n=rel["total"], latest=rel["latest"] or "-") if rel else t["fewer"])
-        return "\n\n".join(parts + _notes(t, f))
+        if f.person:
+            parts.append(t["try_docs"].format(x=person_name(f)))
+        return "\n\n".join(parts + _ignored(t, f) + _notes(t, f))
 
     noun = t["case"] if n == 1 else t["cases"]
     if asked is not None:
@@ -228,12 +275,24 @@ def build(lang: str, intent: str, result: dict, f: Filters, asked: Filters | Non
         parts = [t["found_one"].format(f=fdesc)]
     else:
         parts = [t["found"].format(n=f"{n:,}", noun=noun, f=fdesc)]
+    original = asked if asked is not None else f
+    parts += _ignored(t, original)
+    money = result.get("money") or {}
+    if f.measure:
+        k = money.get("cases") or 0
+        value = (money["sum"] / k if f.measure == "avg" else money["sum"]) if k else 0
+        parts.append(t[f.measure].format(s=_amount(value), k=f"{k:,}", n=f"{n:,}") if k else t["no_money"])
     bd = result["breakdown"]
     if intent == "count":
         # breakdowns by the dimensions the officer did not already fix, most useful first
         dims = [d for d in ("district", "offence", "status", "year")
-                if not (d == "district" and f.districts) and not (d == "offence" and f.offence_patterns)
-                and not (d == "status" and f.status_patterns) and not (d == "year" and (f.year or f.date_from))]
+                if not (d == "district" and len(f.districts) == 1 and not f.not_districts)
+                and not (d == "offence" and f.offence_patterns and not f.not_offence)
+                and not (d == "status" and f.status_patterns and not f.not_status)
+                and not (d == "year" and (f.year or f.date_from and (f.date_from[:4] == (f.date_to or "")[:4])))]
+        if f.date_from and "year" in dims:      # "2024 vs 2025": the years are what is being compared
+            dims.insert(0 if not f.districts else 1, dims.pop(dims.index("year")))
+        dims = [d for d in dims if len(bd.get(d) or []) > 1]
         for d in dims[:2]:
             rows = bd.get(d) or []
             if len(rows) > 1:
@@ -264,4 +323,4 @@ def build(lang: str, intent: str, result: dict, f: Filters, asked: Filters | Non
             parts.append(_summary_line(t, lang, "status", bd["status"]))
         parts.append(_table(cols, table_rows))
         parts.append(t["showing"].format(k=len(rows), n=n) if n > len(rows) else t["all_shown"].format(n=n))
-    return "\n\n".join(parts + _notes(t, asked if asked is not None else f))
+    return "\n\n".join(parts + _notes(t, original))

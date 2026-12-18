@@ -1,8 +1,9 @@
 """Answer orchestration: decide the path for a question and produce the answer.
 
     question -> query_router (language, intent, filters)
+      chat          -> fixed friendly reply (greeting, thanks, "what can you do?")
       list / count  -> records.search (exact SQL over all case records) -> structured.build   (no LLM)
-      qa            -> hybrid_search (exact + keyword + vector, permission-filtered) -> LLM -> validator
+      qa / draft    -> hybrid_search (exact + keyword + vector, permission-filtered) -> LLM -> validator
 
 Used by the streaming chat (backend.chat.stream) and the plain /api/ask endpoint.
 """
@@ -24,8 +25,8 @@ def route(user: CurrentUser, question: str, history: list[dict] | None = None) -
     result = None
     if intent in ("list", "count"):
         result = records.search(user, filters, limit=understood["limit"])
-        if intent == "list" and not result["total"] and not filters.record_filters():
-            intent, result = "qa", None      # nothing structured at all: try the documents instead
+        if intent == "list" and not result["total"] and (filters.person or not filters.record_filters()):
+            intent, result = "qa", None      # no such row in the registers: the documents may still mention it
         elif result["total"] == 0 and result.get("relaxed"):
             # nothing in the requested period, but there are such cases at other times: show those instead,
             # clearly labelled, and keep the original question's filters for the explanation
@@ -56,9 +57,39 @@ def structured_answer(plan: dict) -> tuple[str, list[dict], list[str]]:
     return validator.validate(text, [], plan["records"])
 
 
-def qa_messages(question: str, history: list[dict], hits: list[dict], lang: str) -> list[dict]:
-    return [{"role": "system", "content": prompts.system_prompt(lang)}, *prompts.history_messages(history),
-            {"role": "user", "content": prompts.user_prompt(question, hits, lang)}]
+def chat_answer(question: str, lang: str) -> str:
+    return prompts.CHAT[query_router.chat_kind(question) or "about"][lang]
+
+
+def qa_messages(question: str, history: list[dict], hits: list[dict], lang: str,
+                mode: str = "qa") -> tuple[list[dict], list[dict]]:
+    """(messages, passages that fit). The model has a fixed memory and Ollama cuts a longer prompt without any
+    error, so the size is checked here: the best passages go in first, older chat turns are dropped first."""
+    size = llm.estimate_tokens
+    system = prompts.system_prompt(lang, mode)
+    room = llm.prompt_budget() - size(system) - size(prompts.user_prompt(question, [], lang))
+    past: list[dict] = []
+    if query_router.refers_back(question) or mode == "draft":      # a new topic needs no old chat in the prompt
+        spent = 0
+        for m in reversed(prompts.history_messages(history)):
+            spent += size(m["content"])
+            if spent > room * 0.3:
+                break
+            past.insert(0, m)
+        while past and past[0]["role"] == "assistant":
+            past.pop(0)
+        room -= sum(size(m["content"]) for m in past)
+    used: list[dict] = []
+    for h in hits:
+        cost = size(h["content"]) + size(f"{h['filename']} {h['location']}") + 25
+        if cost > room:
+            if not used:        # always give the model at least part of the best passage
+                used.append({**h, "content": h["content"][:max(300, int(len(h["content"]) * room / cost * 0.9))]})
+            break
+        used.append(h)
+        room -= cost
+    return [{"role": "system", "content": system}, *past,
+            {"role": "user", "content": prompts.user_prompt(question, used, lang)}], used
 
 
 def ask(user: CurrentUser, question: str, k: int | None = None, history: list[dict] | None = None) -> dict:
@@ -67,6 +98,10 @@ def ask(user: CurrentUser, question: str, k: int | None = None, history: list[di
     t0 = time.perf_counter()
     plan = route(user, question, history)
     lang = plan["language"]
+    if plan["intent"] == "chat":
+        return {"question": question, "language": lang, "intent": "chat", "answer": chat_answer(question, lang),
+                "citations": [], "warnings": [], "evidence": [], "records": None,
+                "timing": {"total_seconds": round(time.perf_counter() - t0, 2)}, "llm": None}
     if plan["records"] is not None:
         answer, citations, warnings = structured_answer(plan)
         return {"question": question, "language": lang, "intent": plan["intent"], "answer": answer,
@@ -75,13 +110,14 @@ def ask(user: CurrentUser, question: str, k: int | None = None, history: list[di
     hits = hybrid_search.search(user, query_router.retrieval_query(question, history), mode="hybrid", k=k)
     t_search = time.perf_counter() - t0
     if not hits:
-        return {"question": question, "language": lang, "intent": "qa", "answer": prompts.NOT_FOUND[lang],
+        return {"question": question, "language": lang, "intent": plan["intent"], "answer": prompts.NOT_FOUND[lang],
                 "citations": [], "warnings": ["No permitted evidence matched the question; the model was not called."],
                 "evidence": [], "records": None, "timing": {"search_seconds": round(t_search, 2)}, "llm": None}
-    out = llm.chat_messages(qa_messages(question, history, hits, lang))
-    answer, citations, warnings = validator.validate(out["text"], hits)
+    messages, hits = qa_messages(question, history, hits, lang, plan["intent"])
+    out = llm.chat_messages(messages)
+    answer, citations, warnings = validator.validate(out["text"], hits, question=question)
     warnings += llm.output_warnings(out["stats"])
-    return {"question": question, "language": lang, "intent": "qa", "answer": answer, "citations": citations,
+    return {"question": question, "language": lang, "intent": plan["intent"], "answer": answer, "citations": citations,
             "warnings": warnings, "evidence": validator.evidence_list(hits), "records": None,
             "timing": {"search_seconds": round(t_search, 2), "total_seconds": round(time.perf_counter() - t0, 2)},
             "llm": out["stats"]}

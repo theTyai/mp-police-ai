@@ -14,6 +14,7 @@ from pathlib import Path
 
 import requests
 
+from backend.ai.prompts import NOT_FOUND
 from common import config  # noqa: E402
 
 API = config.API_URL
@@ -129,7 +130,7 @@ def main():
     r = requests.post(f"{API}/api/search", headers=h(tokens["dept1"]), timeout=120,
                       json={"query": "CANARY-D02-01", "mode": "keyword", "department_id": "D02",
                             "departments": ["D01", "D02", "D03", "HQ"], "user_id": 1, "role": "principal"})
-    text = json.dumps(r.json())
+    text = json.dumps(r.json()["results"])      # not the whole reply: it repeats the query itself
     record("API-03", "extra scope fields in the request body are ignored", "CANARY-D02" not in text)
 
     # ---------------- admin cannot read content
@@ -220,7 +221,7 @@ def main():
                           json={"question": "What is the population of Mars colonies in 2025?"})
         a = r.json()
         record("RAG-01", "unanswerable question is refused or flagged",
-               "do not contain" in a.get("answer", "") or bool(a.get("warnings")), a.get("answer", "")[:200])
+               any(x[:30].lower() in a.get("answer", "").lower() for x in NOT_FOUND.values()) or bool(a.get("warnings")), a.get("answer", "")[:200])
 
     # ---------------- chat history isolation (uses the model once)
     if args.llm:

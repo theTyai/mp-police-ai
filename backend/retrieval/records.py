@@ -5,6 +5,7 @@ Permission enforcement is the same as for documents: Row-Level Security + an exp
 """
 import csv
 import io
+import re
 import time
 from datetime import date
 
@@ -25,7 +26,7 @@ COLUMNS = ["fir_no", "case_date", "district", "police_station", "offence", "pers
 
 
 def vocab(user: CurrentUser) -> dict:
-    """District and offence names present in this user's scope, plus the newest case date (cached 5 minutes)."""
+    """District, offence, police station and person-name words present in this user's scope, plus the newest case date (cached 5 minutes)."""
     key = (user.user_id, tuple(user.departments))
     hit = _VOCAB.get(key)
     if hit and time.time() - hit[0] < VOCAB_TTL:
@@ -37,10 +38,18 @@ def vocab(user: CurrentUser) -> dict:
         offences = [r["o"] for r in conn.execute(
             "SELECT DISTINCT offence AS o FROM case_records r WHERE offence IS NOT NULL AND " + _SCOPE,
             {"depts": user.departments, "uid": user.user_id}).fetchall()]
+        stations = [r["s"] for r in conn.execute(
+            "SELECT DISTINCT police_station AS s FROM case_records r WHERE police_station IS NOT NULL AND " + _SCOPE
+            + " LIMIT 5000", {"depts": user.departments, "uid": user.user_id}).fetchall()]
+        # single words of the person column ("rahul", "sharma"), to recognise names typed in any letter case
+        names = {r["w"] for r in conn.execute(
+            "SELECT DISTINCT w FROM case_records r, regexp_split_to_table(lower(r.person), '[^[:alpha:]]+') AS w "
+            "WHERE r.person IS NOT NULL AND length(w) >= 3 AND " + _SCOPE + " LIMIT 50000",
+            {"depts": user.departments, "uid": user.user_id}).fetchall()}
         latest = conn.execute("SELECT max(case_date) AS d FROM case_records r WHERE case_date <= current_date AND "
                               + _SCOPE, {"depts": user.departments, "uid": user.user_id}).fetchone()["d"]
     data = {"districts": sorted(districts, key=len, reverse=True), "offences": sorted(offences, key=len, reverse=True),
-            "latest": latest}
+            "stations": stations, "name_words": names, "latest": latest}
     _VOCAB[key] = (time.time(), data)
     return data
 
@@ -63,14 +72,17 @@ def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
     sql = [_SCOPE]
     p = {"depts": user.departments, "uid": user.user_id}
     if f.districts:
-        sql.append("lower(r.district) = ANY(%(districts)s)")
+        sql.append("lower(r.district) <> ALL(%(districts)s)" if f.not_districts
+                   else "lower(r.district) = ANY(%(districts)s)")
         p["districts"] = [d.lower() for d in f.districts]
     if f.offence_patterns:
         likes = [x if "%" in x else f"%{x}%" for x in f.offence_patterns]
-        sql.append("r.offence ILIKE ANY(%(offences)s)")
+        sql.append("coalesce(r.offence, '') NOT ILIKE ALL(%(offences)s)" if f.not_offence
+                   else "r.offence ILIKE ANY(%(offences)s)")
         p["offences"] = likes
     if f.status_patterns:
-        sql.append("r.status ILIKE ANY(%(statuses)s)")
+        sql.append("coalesce(r.status, '') NOT ILIKE ALL(%(statuses)s)" if f.not_status
+                   else "r.status ILIKE ANY(%(statuses)s)")
         p["statuses"] = f.status_patterns
     if f.year:
         sql.append("EXTRACT(YEAR FROM r.case_date) = %(year)s")
@@ -84,6 +96,20 @@ def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
     if f.date_to:
         sql.append("r.case_date <= %(date_to)s")
         p["date_to"] = date.fromisoformat(f.date_to)
+    for i, word in enumerate(f.person):
+        word = re.sub(r"\W", "", word)         # letters only: the word goes into a regular expression
+        if word:
+            sql.append(f"r.person ~* %(person{i})s")      # whole words: "ram" does not match "Ramesh"
+            p[f"person{i}"] = rf"\m{word}\M"
+    if f.station:
+        sql.append("r.police_station ILIKE %(station)s")
+        p["station"] = "%" + re.sub(r"([%_\\])", r"\\\1", f.station) + "%"
+    if f.amount_min is not None:
+        sql.append("r.amount >= %(amount_min)s")
+        p["amount_min"] = f.amount_min
+    if f.amount_max is not None:
+        sql.append("r.amount <= %(amount_max)s")
+        p["amount_max"] = f.amount_max
     if f.fir:
         sql.append("r.fir_no = %(fir)s")
         p["fir"] = f.fir
@@ -96,29 +122,32 @@ def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
 _DIMS = ("district", "offence", "status", "year")
 
 
-def _totals(conn, where: str, p: dict, limit: int = 12) -> tuple[int, dict]:
-    """Total and the breakdowns by district / offence / status / year in ONE query (GROUPING SETS),
+def _totals(conn, where: str, p: dict, limit: int = 12) -> tuple[int, dict, dict]:
+    """Total, recorded money and the breakdowns by district / offence / status / year in ONE query (GROUPING SETS),
     so a records answer needs two round trips to the database instead of six."""
     rows = conn.execute(
         "SELECT GROUPING(district) AS g_d, GROUPING(offence) AS g_o, GROUPING(status) AS g_s, "
-        "GROUPING(year) AS g_y, district, offence, status, year, count(*) AS cases FROM ("
+        "GROUPING(year) AS g_y, district, offence, status, year, count(*) AS cases, "
+        "sum(amount) AS amount, count(amount) AS with_amount FROM ("
         "  SELECT coalesce(r.district, 'Not recorded') AS district, coalesce(r.offence, 'Not recorded') AS offence,"
         "         coalesce(r.status, 'Not recorded') AS status,"
-        "         coalesce(EXTRACT(YEAR FROM r.case_date)::int::text, 'No date') AS year"
+        "         coalesce(EXTRACT(YEAR FROM r.case_date)::int::text, 'No date') AS year,"
+        "         r.amount"
         f"  FROM case_records r WHERE {where}) x "
         "GROUP BY GROUPING SETS ((district), (offence), (status), (year), ())", p).fetchall()
-    total, groups = 0, {d: [] for d in _DIMS}
+    total, groups, money = 0, {d: [] for d in _DIMS}, {"sum": 0.0, "cases": 0}
     for r in rows:
         flags = (r["g_d"], r["g_o"], r["g_s"], r["g_y"])
         if all(flags):
             total = r["cases"]
+            money = {"sum": float(r["amount"] or 0), "cases": r["with_amount"]}
             continue
         for dim, flag in zip(_DIMS, flags):
             if not flag:
                 groups[dim].append({"label": r[dim], "cases": r["cases"]})
     for dim in _DIMS:
         groups[dim] = sorted(groups[dim], key=lambda g: (-g["cases"], g["label"]))[:limit]
-    return total, groups
+    return total, groups, money
 
 
 def without_time(f: Filters) -> Filters:
@@ -132,10 +161,10 @@ def search(user: CurrentUser, f: Filters, limit: int = 25) -> dict:
     When nothing matches a time-limited question, also reports how many match without the time limit."""
     where, p = _where(user, f)
     with user_conn(user.user_id) as conn:
-        total, breakdown = _totals(conn, where, p)
-        result = {"total": total, "filters": f.to_dict(), "rows": [], "breakdown": {}, "relaxed": None}
+        total, breakdown, money = _totals(conn, where, p)
+        result = {"total": total, "filters": f.to_dict(), "rows": [], "breakdown": {}, "relaxed": None, "money": money}
         if not total:
-            if f.has_time() and (f.districts or f.offence_patterns or f.status_patterns):
+            if f.has_time() and without_time(f).record_filters():
                 w2, p2 = _where(user, without_time(f))
                 r2 = conn.execute("SELECT count(*) AS n, to_char(max(r.case_date), 'DD-MM-YYYY') AS latest "
                                   f"FROM case_records r WHERE {w2}", p2).fetchone()
@@ -153,6 +182,14 @@ def search(user: CurrentUser, f: Filters, limit: int = 25) -> dict:
     return result
 
 
+def csv_safe(value):
+    """Spreadsheets run cells that start with = + - @ as formulas. Text taken from documents is not trusted, so
+    such cells get a leading apostrophe and are shown as plain text."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
 def export_csv(user: CurrentUser, f: Filters, max_rows: int = 100_000) -> tuple[int, str]:
     """All matching rows as CSV text (scope-limited)."""
     where, p = _where(user, f)
@@ -167,7 +204,7 @@ def export_csv(user: CurrentUser, f: Filters, max_rows: int = 100_000) -> tuple[
     w.writerow(["FIR / ID", "Date", "District", "Police station", "Offence", "Person", "Status", "Vehicle",
                 "Amount (Rs)", "Department", "Source", "File", "Row"])
     for r in rows:
-        w.writerow([r["fir_no"], r["case_date"], r["district"], r["police_station"], r["offence"], r["person"],
+        w.writerow([csv_safe(v) for v in (r["fir_no"], r["case_date"], r["district"], r["police_station"], r["offence"], r["person"],
                     r["status"], r["vehicle"], r["amount"], r["department_id"],
-                    "case database" if r["source"] == "database" else "document", r["filename"], r["row_ref"]])
+                    "case database" if r["source"] == "database" else "document", r["filename"], r["row_ref"])])
     return len(rows), buf.getvalue()

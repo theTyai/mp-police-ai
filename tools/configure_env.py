@@ -96,6 +96,11 @@ def main() -> None:
     if "PG_OWNER_PASSWORD" in new or "PG_APP_PASSWORD" in new:
         print("\n3) Generated strong passwords for the mp_owner / mp_app database roles (saved in .env).")
 
+    if old.get("DEMO_PASSWORD", "") in ("", "Demo@2026"):
+        new["DEMO_PASSWORD"] = strong_password()
+        print("\n4) Generated a password for the demo users (DEMO_PASSWORD in .env). If the database already exists, "
+              "run scripts\\2c_change_passwords.bat to apply a new password to its accounts.")
+
     # ---- build .env from the template, keeping the user's other custom values
     secret_keys = {"DATABASE_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT_URL_S3", "AWS_REGION"}
     out_lines, written = [], set()
