@@ -106,7 +106,7 @@ EMBED_DIM = int(get("EMBED_DIM", "1024"))
 LLM_NUM_CTX = int(get("LLM_NUM_CTX", "8192"))      # instructions + history + passages + answer must all fit in this
 LLM_MAX_TOKENS = int(get("LLM_MAX_TOKENS", "1000"))  # cap answer length so generation time is predictable
 LLM_TIMEOUT = int(get("LLM_TIMEOUT", "240"))        # seconds before an answer is abandoned with a clear error
-LLM_KEEP_ALIVE = get("LLM_KEEP_ALIVE", "30m")       # keep the model loaded between questions
+LLM_KEEP_ALIVE = get("LLM_KEEP_ALIVE", "24h")       # keep both models in the GPU between questions (reloading costs ~10 s each)
 LLM_TEMPERATURE = float(get("LLM_TEMPERATURE", "0.1"))
 
 TESSERACT_CMD = get("TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe")

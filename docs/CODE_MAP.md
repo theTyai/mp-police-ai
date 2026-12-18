@@ -36,10 +36,20 @@ The step names below are the exact words printed after `while`.
 | | `backend/retrieval/records.py` | list / count: exact SQL over `case_records` (no AI) |
 | writing the records answer | `backend/ai/structured.py` | the table and totals for list / count |
 | searching the documents | `backend/ai/answer.py` `find_passages` → `backend/retrieval/hybrid_search.py` | exact + keyword + vector search, only in the officer's scope |
-| generating the answer with the local model | `common/llm.py` `chat_stream` | Qwen via Ollama; prompt built in `backend/ai/prompts.py` |
+| waiting for the model to start answering | `common/llm.py` `chat_stream` | Ollama loads Qwen (if needed) and reads the prompt built in `backend/ai/prompts.py` |
+| writing the answer with the local model | `common/llm.py` `chat_stream` | the words stream to the officer |
 | checking citations and saving the answer | `backend/ai/validator.py`, `backend/chat/stream.py` `_save_answer` | removes bad citations, warns on unsupported numbers / names, saves |
 
 `/api/ask` (`backend/ai/answer.py` `ask`) runs the same steps without streaming.
+
+After every answer one line shows where the time went (seconds per step):
+
+```
+[chat] 9.4 s: loading the conversation 0.3 | understanding the question 0.6 | searching the documents 1.1 | waiting for the model to start answering 2.9 | writing the answer with the local model 4.2 | checking citations and saving the answer 0.3
+```
+
+A big "waiting for the model to start answering" means the model was being loaded into the GPU or the prompt is
+too long; big "loading" / "understanding" / "saving" times mean the database is slow (Neon is far away).
 
 ## 3. Symptom → where to look
 

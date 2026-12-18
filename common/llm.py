@@ -247,14 +247,26 @@ def warm_up() -> None:
     the model really answers without hidden reasoning."""
     try:
         t = time.perf_counter()
+        embed_one("warm-up")                       # the search model first, then the chat model
         out = chat("Reply with OK.", "OK?", max_tokens=40)
         print(f"[startup] LLM {config.LLM_MODEL} loaded and ready ({time.perf_counter() - t:.1f} s)", flush=True)
         if out["stats"].get("thinking_chars"):
             print("[startup] WARNING: the model still produces hidden reasoning although think=false was sent. "
                   "Answers will be slower. Update Ollama (https://ollama.com/download); a /no_think hint is used "
                   "meanwhile.", flush=True)
+        _warn_if_models_swap()
     except Exception as exc:
         errors.report("startup", exc, f"loading {config.LLM_MODEL}")
+
+
+def _warn_if_models_swap() -> None:
+    """Both models must stay in GPU memory together. If Ollama keeps only one (OLLAMA_MAX_LOADED_MODELS=1),
+    every question reloads both and costs ~20 s more."""
+    loaded = [m.get("name", "") for m in requests.get(f"{config.OLLAMA_URL}/api/ps", timeout=5).json().get("models", [])]
+    if not any(n.split(":")[0] == config.EMBED_MODEL.split(":")[0] for n in loaded):
+        print(f"[startup] WARNING: Ollama unloaded {config.EMBED_MODEL} when it loaded {config.LLM_MODEL}, so every "
+              "question will reload both (~20 s slower). FIX: set the Windows variable OLLAMA_MAX_LOADED_MODELS=2 "
+              "and restart Ollama.", flush=True)
 
 
 def status() -> dict:

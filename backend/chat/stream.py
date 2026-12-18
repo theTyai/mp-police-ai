@@ -63,20 +63,40 @@ def _load_conversation(user: CurrentUser, cid: str | None, message: str, regener
     return cid, title, history, message, user_msg_id
 
 
+class Steps:
+    """The step being worked on, and how long each step took (printed after every answer:
+    "[chat] 9.4 s: loading the conversation 0.3 | understanding the question 0.6 | ...")."""
+
+    def __init__(self):
+        self.name, self.seconds, self._t = "starting", {}, time.perf_counter()
+
+    def start(self, name: str):
+        now = time.perf_counter()
+        self.seconds[self.name] = self.seconds.get(self.name, 0) + now - self._t
+        self.name, self._t = name, now
+
+    def summary(self) -> str:
+        self.start("done")
+        parts = [f"{n} {s:.1f}" for n, s in self.seconds.items() if n != "starting" and s >= 0.05]
+        return f"{sum(self.seconds.values()):.1f} s: " + " | ".join(parts)
+
+
 def stream_answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bool = False):
     """Yield the answer as SSE events. If any step fails, the console gets the full report (common.errors) and
     the officer gets one short message naming the step, never internals."""
-    progress = {"step": "starting"}
+    steps = Steps()
     try:
-        yield from _answer(user, conv_id, message, regenerate, progress)
+        yield from _answer(user, conv_id, message, regenerate, steps)
     except Exception as exc:
-        errors.report("chat", exc, progress["step"])
-        yield sse("error", {"message": f"Something went wrong while {progress['step']}. Please try again."})
+        errors.report("chat", exc, steps.name)
+        yield sse("error", {"message": f"Something went wrong while {steps.name}. Please try again."})
+    finally:
+        print(f"[chat] {steps.summary()}", flush=True)
 
 
-def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bool, progress: dict):
+def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bool, steps: Steps):
     t0 = time.perf_counter()
-    progress["step"] = "loading the conversation"
+    steps.start("loading the conversation")
     loaded = _load_conversation(user, _uuid(conv_id), message.strip(), regenerate)
     if loaded is None:
         yield sse("error", {"message": "Conversation not found."})
@@ -84,7 +104,7 @@ def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bo
     cid, title, history, message, user_msg_id = loaded
 
     # 1. route the question (with the conversation for follow-ups): list / count -> exact records; qa -> documents
-    progress["step"] = "understanding the question"
+    steps.start("understanding the question")
     plan = answer.route(user, message, history)
     lang, intent = plan["language"], plan["intent"]
     yield sse("meta", {"conversation_id": cid, "title": title, "language": lang, "intent": intent,
@@ -98,14 +118,15 @@ def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bo
             yield sse("token", {"t": text})
         elif plan["records"] is not None:
             # 2a. exact answer from SQL over all matching case records
-            progress["step"] = "writing the records answer"
+            steps.start("writing the records answer")
             yield sse("sources", {"evidence": [], "records": records_info,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
             text, citations, warnings = answer.structured_answer(plan)
             yield sse("token", {"t": text})
         else:
             # 2b. permission-filtered hybrid document search, then the local LLM
-            progress["step"] = "searching the documents"
+            steps.start("searching the documents")
+            yield sse("status", {"text": "Searching your documents"})
             messages, hits = answer.find_passages(user, message, history, lang, intent)
             yield sse("sources", {"evidence": validator.evidence_list(hits), "records": None,
                                   "search_seconds": round(time.perf_counter() - t0, 2)})
@@ -114,9 +135,11 @@ def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bo
                 warnings = ["No permitted document matched the question; the model was not called."]
                 yield sse("token", {"t": text})
             else:
-                progress["step"] = "generating the answer with the local model"
+                steps.start("waiting for the model to start answering")  # loading + reading the prompt
                 for kind, value in llm.chat_stream(messages):
                     if kind == "token":
+                        if not text:
+                            steps.start("writing the answer with the local model")
                         text += value
                         yield sse("token", {"t": value})
                     elif kind == "queued":
@@ -126,12 +149,12 @@ def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bo
                 warnings += llm.output_warnings(llm_stats)
         finished = True
     except llm.OllamaError as exc:
-        errors.report("chat", exc, progress["step"])
+        errors.report("chat", exc, steps.name)
         yield sse("error", {"message": f"Local model error: {exc}"})
         warnings.append(f"Model error: {exc}")
     finally:
         # 3. validate citations and save (also when the officer pressed Stop)
-        progress["step"] = "checking citations and saving the answer"
+        steps.start("checking citations and saving the answer")
         if not finished and text:
             warnings.append("Generation was stopped before the answer was complete.")
         if plan["records"] is not None or intent == "chat":
