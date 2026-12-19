@@ -20,6 +20,8 @@ class QueryIn(BaseModel):
 
 class ExportIn(BaseModel):
     filters: dict = Field(default_factory=dict)
+    departments: list[str] | None = Field(default=None, max_length=20)
+    include_private: bool = True
 
 
 @router.post("/query")
@@ -36,8 +38,9 @@ def query(body: QueryIn, user: CurrentUser = Depends(content_reader)):
 @router.post("/export")
 def export(body: ExportIn, user: CurrentUser = Depends(content_reader)):
     """All matching rows as CSV. Filters can only narrow the result; scope always comes from the session."""
+    user = user.narrowed(body.departments, body.include_private)
     n, text = records.export_csv(user, Filters.from_dict(body.filters))
-    audit.log(user.user_id, user.username, "records_export", {"rows": n, "filters": body.filters}, required=True)
+    audit.log(user.user_id, user.username, "records_export", {"rows": n, "filters": body.filters, "scope": user.departments}, required=True)
     name = f"case_records_{datetime.now():%Y%m%d_%H%M}.csv"
     return Response(content="﻿" + text, media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"'})

@@ -170,7 +170,7 @@ def _answer(user: CurrentUser, conv_id: str | None, message: str, regenerate: bo
                 "llm": llm_stats, "timing": timing, "intent": intent, "records": records_info,
                 "filters": plan["filters"].to_dict(), "followup": plan["followup"], "scope": user.departments})
         audit.log(user.user_id, user.username, "chat", {
-            "conversation_id": cid, "question": message[:500], "language": lang, "intent": intent,
+            "conversation_id": cid, "question": message[:500], "language": lang, "intent": intent, "scope": user.departments,
             "regenerate": regenerate, "evidence_doc_ids": sorted({h["doc_id"] for h in hits}),
             "records_total": records_info["total"] if records_info else None,
             "filters": records_info["filters_text"] if records_info else None,

@@ -27,27 +27,27 @@ COLUMNS = ["fir_no", "case_date", "district", "police_station", "offence", "pers
 
 def vocab(user: CurrentUser) -> dict:
     """District, offence, police station and person-name words present in this user's scope, plus the newest case date (cached 5 minutes)."""
-    key = (user.user_id, tuple(user.departments))
+    key = (user.user_id, tuple(user.departments), user.include_private)
     hit = _VOCAB.get(key)
     if hit and time.time() - hit[0] < VOCAB_TTL:
         return hit[1]
     with user_conn(user.user_id) as conn:
         districts = [r["d"] for r in conn.execute(
             "SELECT DISTINCT district AS d FROM case_records r WHERE district IS NOT NULL AND " + _SCOPE,
-            {"depts": user.departments, "uid": user.user_id}).fetchall()]
+            {"depts": user.departments, "uid": user.private_owner}).fetchall()]
         offences = [r["o"] for r in conn.execute(
             "SELECT DISTINCT offence AS o FROM case_records r WHERE offence IS NOT NULL AND " + _SCOPE,
-            {"depts": user.departments, "uid": user.user_id}).fetchall()]
+            {"depts": user.departments, "uid": user.private_owner}).fetchall()]
         stations = [r["s"] for r in conn.execute(
             "SELECT DISTINCT police_station AS s FROM case_records r WHERE police_station IS NOT NULL AND " + _SCOPE
-            + " LIMIT 5000", {"depts": user.departments, "uid": user.user_id}).fetchall()]
+            + " LIMIT 5000", {"depts": user.departments, "uid": user.private_owner}).fetchall()]
         # single words of the person column ("rahul", "sharma"), to recognise names typed in any letter case
         names = {r["w"] for r in conn.execute(
             "SELECT DISTINCT w FROM case_records r, regexp_split_to_table(lower(r.person), '[^[:alpha:]]+') AS w "
             "WHERE r.person IS NOT NULL AND length(w) >= 3 AND " + _SCOPE + " LIMIT 50000",
-            {"depts": user.departments, "uid": user.user_id}).fetchall()}
+            {"depts": user.departments, "uid": user.private_owner}).fetchall()}
         latest = conn.execute("SELECT max(case_date) AS d FROM case_records r WHERE case_date <= current_date AND "
-                              + _SCOPE, {"depts": user.departments, "uid": user.user_id}).fetchone()["d"]
+                              + _SCOPE, {"depts": user.departments, "uid": user.private_owner}).fetchone()["d"]
     data = {"districts": sorted(districts, key=len, reverse=True), "offences": sorted(offences, key=len, reverse=True),
             "stations": stations, "name_words": names, "latest": latest}
     _VOCAB[key] = (time.time(), data)
@@ -70,7 +70,7 @@ def anchor_date(user: CurrentUser) -> date:
 
 def _where(user: CurrentUser, f: Filters) -> tuple[str, dict]:
     sql = [_SCOPE]
-    p = {"depts": user.departments, "uid": user.user_id}
+    p = {"depts": user.departments, "uid": user.private_owner}
     if f.districts:
         sql.append("lower(r.district) <> ALL(%(districts)s)" if f.not_districts
                    else "lower(r.district) = ANY(%(districts)s)")

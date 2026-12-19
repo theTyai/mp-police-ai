@@ -8,6 +8,7 @@
     token: null, user: null, health: null,
     convs: [], convId: null, messages: [], page: "chat",
     streaming: null, drawerMsg: null, docs: [], anaName: null,
+    scope: null, scopePrivate: true,   // departments to search: null = all permitted ones
   };
   const $ = (sel, root = document) => root.querySelector(sel);
   const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
@@ -147,6 +148,89 @@
     return S.user.departments.join(", ") + (S.user.role === "principal" ? " + private" : "");
   };
 
+  // ------------------------------------------------------------------ department picker
+  // The officer chooses which of THEIR departments a question searches. The server can only narrow
+  // this further (CurrentUser.narrowed); departments without access are shown locked, never searchable.
+  const deptName = (d) => ((S.user && S.user.department_names) || {})[d] || d;
+  const allDepts = () => Object.keys((S.user && S.user.department_names) || {}).filter((d) => d !== "HQ" || S.user.role === "principal");
+  const hasPrivate = () => S.user && S.user.role === "principal";
+  const chosen = () => S.scope || (S.user ? S.user.departments : []);
+  const isNarrowed = () => S.scope !== null || (hasPrivate() && !S.scopePrivate);
+  const scopeKey = () => `sahayak_scope_${S.user ? S.user.username : ""}`;
+
+  function scopeRequest() {
+    return { departments: S.scope, include_private: S.scopePrivate };
+  }
+
+  function scopeLabel() {
+    const mine = S.user.departments, pick = chosen();
+    if (!mine.length) return "No document access";
+    if (!isNarrowed()) return mine.length === 1 ? `${mine[0]} · ${deptName(mine[0])}` : `All my departments (${mine.length})`;
+    if (pick.length === 1 && !(hasPrivate() && S.scopePrivate)) return `Only ${pick[0]} · ${deptName(pick[0])}`;
+    return pick.join(", ") + (hasPrivate() && S.scopePrivate ? " + private" : "") || "Private records only";
+  }
+
+  function applyScope() {
+    if (!S.user) return;
+    const btn = $("#scope-btn");
+    $("#scope-label").textContent = scopeLabel();
+    btn.classList.toggle("narrowed", isNarrowed());
+    $("#scope-badge").textContent = `Searching: ${chosen().join(", ") || "private"}${hasPrivate() && S.scopePrivate && chosen().length ? " + private" : ""}`;
+    store.set(scopeKey(), JSON.stringify({ scope: S.scope, priv: S.scopePrivate }));
+  }
+
+  function setScope(list, priv = S.scopePrivate) {
+    const mine = S.user.departments;
+    list = list === null ? null : mine.filter((d) => list.includes(d));
+    if (list && list.length === mine.length) list = null;              // everything = default
+    if (list && !list.length && !(hasPrivate() && priv)) { toast("Keep at least one department"); return; }
+    S.scope = list; S.scopePrivate = priv;
+    applyScope(); renderScopeMenu();
+  }
+
+  function renderScopeMenu() {
+    const menu = $("#scope-menu"), mine = S.user.departments, pick = chosen();
+    menu.innerHTML = "";
+    menu.appendChild(el("h4", "", "Search in"));
+    const opt = (cls, on, title, sub, fn, locked = false) => {
+      const b = el("button", `scope-opt ${cls}${on ? " on" : ""}`,
+        `<span class="box">${locked ? '<span class="i i-lock"></span>' : '<span class="i i-check"></span>'}</span><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}`);
+      b.type = "button"; b.setAttribute("role", cls === "radio" ? "menuitemradio" : "menuitemcheckbox");
+      b.setAttribute("aria-checked", on ? "true" : "false");
+      if (locked) { b.disabled = true; b.setAttribute("aria-disabled", "true"); } else b.onclick = fn;
+      menu.appendChild(b);
+    };
+    if (mine.length > 1 || hasPrivate()) {
+      opt("radio", !isNarrowed(), "All my departments", mine.map(deptName).join(", ") + (hasPrivate() ? " + my private records" : ""), () => setScope(null, true));
+      if (mine.length > 1) opt("radio", isNarrowed() && pick.length === 1, `Only ${mine[0]} · ${deptName(mine[0])}`, "Stay inside one department", () => setScope([mine[0]], false));
+      menu.appendChild(el("div", "scope-sep"));
+    }
+    menu.appendChild(el("h4", "", mine.length > 1 ? "Or pick departments" : "Your department"));
+    const only = mine.length === 1 && !hasPrivate();
+    for (const d of mine) {
+      const on = pick.includes(d);
+      if (only) opt("check", true, `${d} · ${deptName(d)}`, "Your department: always searched", () => toast("This is your only department"));
+      else opt("check", on, `${d} · ${deptName(d)}`, on ? "Included" : "Not searched",
+        () => setScope(on ? pick.filter((x) => x !== d) : [...pick, d]));
+    }
+    if (hasPrivate()) opt("check", S.scopePrivate, "My private records", "Principal-only notes and HQ files", () => setScope(S.scope === null ? [...mine] : S.scope, !S.scopePrivate));
+    const locked = allDepts().filter((d) => !mine.includes(d));
+    if (locked.length) {
+      menu.appendChild(el("div", "scope-sep"));
+      menu.appendChild(el("h4", "", "Other departments"));
+      for (const d of locked) opt("check", false, `${d} · ${deptName(d)}`, "No access. An administrator can grant cross-department search.", null, true);
+    }
+    menu.appendChild(el("div", "scope-foot", "Applies to new questions. Access is still checked by the database for every result."));
+  }
+
+  function toggleScopeMenu(force) {
+    const menu = $("#scope-menu"), btn = $("#scope-btn");
+    const open = force !== undefined ? force : menu.hidden;
+    if (open) renderScopeMenu();
+    menu.hidden = !open; btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) { const f = menu.querySelector(".scope-opt:not([disabled])"); if (f) f.focus(); }
+  }
+
   async function startApp() {
     $("#login").hidden = true; $("#app").hidden = false;
     const u = S.user;
@@ -154,6 +238,9 @@
     $("#user-scope").textContent = `${u.username}, ${u.role.replace("_", " ")}`;
     $("#user-avatar").textContent = (u.full_name || u.username).trim().charAt(0).toUpperCase();
     $("#scope-badge").textContent = `Scope: ${scopeText()}`;
+    try { const saved = JSON.parse(store.get(scopeKey()) || "null"); if (saved) { S.scope = saved.scope; S.scopePrivate = saved.priv !== false; } } catch { /* ignore */ }
+    if (S.scope) { S.scope = S.scope.filter((d) => u.departments.includes(d)); if (!S.scope.length) S.scope = null; }
+    applyScope();
     $('.nav-item[data-page="audit"]').hidden = !["admin", "principal"].includes(u.role);
     for (const p of ["chat", "library", "analytics"]) $(`.nav-item[data-page="${p}"]`).hidden = !canRead();
     $("#new-chat").hidden = !canRead(); $(".side-search").hidden = !canRead();
@@ -278,7 +365,7 @@
     try {
       const data = await api(`/api/conversations/${id}`);
       S.messages = data.messages.map((m) => ({ ...m, citations: m.citations || [], evidence: m.evidence || [],
-        warnings: m.warnings || [], records: (m.stats && m.stats.records) || null }));
+        warnings: m.warnings || [], records: (m.stats && m.stats.records) || null, scope: (m.stats && m.stats.scope) || null }));
     } catch (ex) { S.messages = []; toast(ex.message); }
     renderThread(true);
   }
@@ -404,6 +491,8 @@
     if (timing && timing.total_seconds) bits.push(`${timing.total_seconds} s`);
     if (llm && llm.tokens_per_second) bits.push(`${llm.tokens_per_second} tokens/s`);
     if (bits.length) bar.appendChild(el("span", "meta", esc(bits.join(", "))));
+    if (m.scope && S.user && S.user.departments.length > 1)
+      bar.appendChild(el("span", "answer-scope", `<span class="i i-layers"></span>Searched ${esc(m.scope.join(", ") || "private records")}`));
     return bar;
   }
 
@@ -446,7 +535,8 @@
     text = (text || "").trim();
     if (!text || S.streaming || !canRead()) return;
     if (!regen) S.messages.push({ role: "user", content: text });
-    const a = { role: "assistant", content: "", pending: true, status: "Understanding your question", citations: [], evidence: [], warnings: [] };
+    const a = { role: "assistant", content: "", pending: true, status: "Understanding your question", citations: [], evidence: [], warnings: [],
+      scopeReq: scopeRequest(), scope: chosen().slice() };
     S.messages.push(a);
     renderThread(); toBottom();
     const node = () => $(`#thread .msg-ai[data-idx="${S.messages.indexOf(a)}"] .ai-body`);
@@ -456,7 +546,7 @@
     const schedule = () => { if (!raf) raf = requestAnimationFrame(paint); };
     try {
       const res = await api("/api/chat/stream", { method: "POST", raw: true, signal: ctrl.signal,
-        body: { message: text, conversation_id: S.convId, regenerate: regen } });
+        body: { message: text, conversation_id: S.convId, regenerate: regen, ...a.scopeReq } });
       if (!res.ok) { let d = null; try { d = await res.json(); } catch { /* none */ } throw new Error((d && d.detail) || `Request failed (${res.status})`); }
       const reader = res.body.getReader(), dec = new TextDecoder();
       let buf = "";
@@ -500,6 +590,7 @@
     } else if (ev === "sources") {
       a.evidence = d.evidence || [];
       a.records = d.records || null;
+      if (a.records) a.records._scope = a.scopeReq;
       const n = a.evidence.length;
       a.status = a.records ? `Counted ${a.records.total.toLocaleString()} matching case records`
         : n ? `Found ${n} relevant source${n === 1 ? "" : "s"}. Writing the answer` : "No matching documents found";
@@ -510,6 +601,7 @@
     } else if (ev === "done") {
       Object.assign(a, { content: d.answer || a.content, citations: d.citations || [], warnings: d.warnings || [],
         msg_id: d.msg_id, llm: d.llm, timing: d.timing, language: d.language, records: d.records || a.records });
+      if (a.records) a.records._scope = a.scopeReq;
     } else if (ev === "error") {
       a.error = d.message;
     }
@@ -601,7 +693,8 @@
 
   async function exportRecords(r) {
     try {
-      const res = await api("/api/records/export", { method: "POST", raw: true, body: { filters: r.filters || {} } });
+      const res = await api("/api/records/export", { method: "POST", raw: true,
+        body: { filters: r.filters || {}, ...(r._scope || {}) } });
       if (!res.ok) throw new Error("Could not export the records");
       const name = (res.headers.get("Content-Disposition") || "").match(/filename="([^"]+)"/);
       downloadBlob(await res.blob(), name ? name[1] : "case_records.csv");
@@ -738,6 +831,16 @@
     $("#conv-filter").oninput = renderConvs;
     $("#open-sidebar").onclick = openSidebar; $("#close-sidebar").onclick = closeSidebar; $("#scrim").onclick = closeSidebar;
     $("#drawer-close").onclick = closeDrawer;
+    $("#scope-btn").onclick = (e) => { e.stopPropagation(); toggleScopeMenu(); };
+    $("#scope-badge").onclick = (e) => { e.stopPropagation(); if (S.page !== "chat") showPage("chat"); toggleScopeMenu(true); };
+    $("#scope-menu").onclick = (e) => e.stopPropagation();
+    document.addEventListener("click", () => { if (!$("#scope-menu").hidden) toggleScopeMenu(false); });
+    const side = (collapsed) => { $("#app").classList.toggle("side-collapsed", collapsed); store.pref("sahayak_side", collapsed ? "1" : "0"); };
+    side(store.pref("sahayak_side") === "1");
+    $("#toggle-side").onclick = () => side(!$("#app").classList.contains("side-collapsed"));
+    const thread = $("#thread"), jump = $("#jump-btn");
+    thread.addEventListener("scroll", () => { jump.hidden = nearBottom(); }, { passive: true });
+    jump.onclick = () => { toBottom(); jump.hidden = true; };
     $("#lib-filter").oninput = renderLibrary; $("#lib-dept").onchange = renderLibrary; $("#lib-type").onchange = renderLibrary;
     $("#ana-explain").onclick = () => { $("#ana-text").hidden = false; $("#ana-text").textContent = "The local model is reading the numbers..."; runAnalytics(S.anaName, true); };
 
@@ -758,7 +861,9 @@
       send(text);
     });
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") { closeDrawer(); closeSidebar(); }
+      if (e.key === "Escape") { closeDrawer(); closeSidebar(); if (!$("#scope-menu").hidden) { toggleScopeMenu(false); $("#scope-btn").focus(); } }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "b" || e.key === "B") && window.innerWidth > 900) { e.preventDefault(); $("#toggle-side").click(); }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "o" || e.key === "O") && canRead()) { e.preventDefault(); newChat(); }
       if (e.altKey && (e.key === "n" || e.key === "N") && canRead()) { e.preventDefault(); newChat(); }
     });
   }

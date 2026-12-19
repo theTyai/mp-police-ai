@@ -8,7 +8,7 @@ import hmac
 import secrets
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from fastapi import Depends, Header, HTTPException
 
@@ -53,10 +53,26 @@ class CurrentUser:
     full_name: str
     role: str
     departments: list[str] = field(default_factory=list)
+    include_private: bool = True      # the officer's own private records (principal); off when they search a subset
 
     @property
     def can_read_content(self) -> bool:
         return self.role in ("department_user", "principal")
+
+    @property
+    def private_owner(self) -> int:
+        """Owner id used by the scope SQL for private records; 0 matches nobody."""
+        return self.user_id if self.include_private else 0
+
+    def narrowed(self, departments: list[str] | None, include_private: bool = True) -> "CurrentUser":
+        """The same officer, searching only some of their permitted departments.
+        It can only take departments away, never add one; PostgreSQL RLS still checks every row."""
+        if departments is None:
+            return self
+        keep = [d for d in self.departments if d in set(departments)]
+        if not keep and not (include_private and self.role == "principal"):
+            raise HTTPException(status_code=400, detail="Choose at least one department you have access to.")
+        return replace(self, departments=keep, include_private=include_private and self.include_private)
 
 
 def _recent(key: tuple, now: float) -> list[float]:

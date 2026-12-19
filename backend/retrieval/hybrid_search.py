@@ -58,7 +58,7 @@ def keyword_terms(query: str) -> list[str]:
 
 
 def _params(user: CurrentUser, **extra) -> dict:
-    return {"depts": user.departments, "uid": user.user_id, **extra}
+    return {"depts": user.departments, "uid": user.private_owner, **extra}
 
 
 def _unique(rows: list[dict], limit: int) -> list[dict]:

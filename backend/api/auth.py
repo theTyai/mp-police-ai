@@ -16,9 +16,19 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+def department_names() -> dict:
+    """All department names (not secret: lets the search picker show which departments exist)."""
+    try:
+        with anon_conn() as conn:
+            return {r["department_id"]: r["name"] for r in conn.execute("SELECT department_id, name FROM departments ORDER BY department_id")}
+    except Exception:
+        return {}
+
+
 def user_dict(u: CurrentUser) -> dict:
     return {"user_id": u.user_id, "username": u.username, "full_name": u.full_name,
-            "role": u.role, "departments": u.departments, "can_read_content": u.can_read_content}
+            "role": u.role, "departments": u.departments, "can_read_content": u.can_read_content,
+            "department_names": department_names()}
 
 
 def _database_ok() -> bool:

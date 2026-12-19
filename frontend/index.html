@@ -65,10 +65,11 @@
   <main class="main">
     <header class="topbar">
       <button class="icon-btn only-mobile" id="open-sidebar" aria-label="Open menu"></button>
+      <button class="icon-btn only-desktop" id="toggle-side" aria-label="Hide or show the sidebar" title="Hide or show the sidebar (Ctrl+B)"></button>
       <h2 class="top-title" id="top-title">New chat</h2>
       <div class="top-badges">
         <span class="badge" id="model-badge" title="The language model runs locally on this laptop"></span>
-        <span class="badge badge-scope" id="scope-badge"></span>
+        <button type="button" class="badge badge-scope" id="scope-badge" title="Change which departments are searched"></button>
       </div>
     </header>
 
@@ -76,10 +77,22 @@
     <section id="view-chat" class="view view-chat">
       <div id="thread" class="thread" aria-live="polite"></div>
       <div class="composer-wrap">
+        <button type="button" class="jump-btn" id="jump-btn" aria-label="Scroll to the latest message" hidden></button>
         <form id="composer" class="composer">
           <textarea id="input" rows="1" placeholder="Ask about your records in English, हिंदी or Hinglish"
                     aria-label="Message"></textarea>
-          <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" disabled></button>
+          <div class="composer-bar">
+            <div class="scope-pick">
+              <button type="button" class="scope-btn" id="scope-btn" aria-haspopup="menu" aria-expanded="false"
+                      aria-controls="scope-menu" title="Which departments to search">
+                <span class="i i-layers" aria-hidden="true"></span><span id="scope-label">My department</span>
+                <span class="i i-caret" aria-hidden="true"></span>
+              </button>
+              <div class="scope-menu" id="scope-menu" role="menu" aria-label="Search in" hidden></div>
+            </div>
+            <span class="composer-hint">Enter to send · Shift + Enter for a new line</span>
+            <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" disabled></button>
+          </div>
         </form>
         <p class="composer-note">Answers use only documents you are allowed to see, with sources. Check important
           facts in the original file.</p>

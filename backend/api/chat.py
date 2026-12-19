@@ -17,6 +17,9 @@ class ChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: str | None = Field(default=None, max_length=64)
     regenerate: bool = False
+    # search only these of the officer's departments (None = all of them); see CurrentUser.narrowed
+    departments: list[str] | None = Field(default=None, max_length=20)
+    include_private: bool = True
 
 
 class RenameIn(BaseModel):
@@ -29,7 +32,9 @@ class FeedbackIn(BaseModel):
 
 @router.post("/chat/stream")
 def chat_stream(body: ChatIn, user: CurrentUser = Depends(content_reader)):
-    print(f"[chat] question from {user.username}{' (regenerate)' if body.regenerate else ''}", flush=True)
+    user = user.narrowed(body.departments, body.include_private)
+    print(f"[chat] question from {user.username} in {','.join(user.departments) or 'private'}"
+          f"{' (regenerate)' if body.regenerate else ''}", flush=True)
 
     return StreamingResponse(stream_answer(user, body.conversation_id, body.message, body.regenerate), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
